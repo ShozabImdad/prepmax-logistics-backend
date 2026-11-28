@@ -25,7 +25,9 @@ import type { CarrierAdapter, NormalizedTracking, TrackingEvent, ShipmentStatus 
 let browserPromise: Promise<Browser> | null = null;
 function getBrowser(): Promise<Browser> {
   if (!browserPromise) {
-    browserPromise = chromium.launch({ headless: true, channel: "chrome" });
+    // Bundled Chromium (no channel:"chrome") - Google ships no ARM Chrome
+    // build, and this box is aarch64, so the bundled binary is what runs.
+    browserPromise = chromium.launch({ headless: true });
   }
   return browserPromise;
 }

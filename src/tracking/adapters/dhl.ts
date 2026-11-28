@@ -77,7 +77,9 @@ function getBrowser(): Promise<Browser> {
     // display) - some Patchright users report headed mode holding up
     // better against Akamai specifically, at the cost of needing Xvfb
     // installed on your VPS.
-    browserPromise = chromium.launch({ headless: true, channel: "chrome" });
+    // Bundled Chromium (no channel:"chrome") - Google ships no ARM Chrome
+    // build, and this box is aarch64, so the bundled binary is what runs.
+    browserPromise = chromium.launch({ headless: true });
   }
   return browserPromise;
 }

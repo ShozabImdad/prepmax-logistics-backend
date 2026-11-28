@@ -12,7 +12,11 @@ import { chromium, type Browser } from "patchright";
 let browserPromise: Promise<Browser> | null = null;
 
 async function launchBrowser(): Promise<Browser> {
-  const browser = await chromium.launch({ headless: true, channel: "chrome" });
+  // Use Patchright's own bundled Chromium (installed via `patchright install
+  // chromium`). We do NOT pin channel:"chrome" because Google publishes no
+  // official Chrome build for ARM/Graviton (aarch64) servers, so the bundled
+  // Chromium is the only binary that exists there.
+  const browser = await chromium.launch({ headless: true });
   // If this browser ever disconnects (crash/OOM/close), drop the cached
   // promise so the next getBrowser() relaunches a fresh one instead of
   // handing back a dead instance.

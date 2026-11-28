@@ -39,7 +39,10 @@ import type { CarrierAdapter, NormalizedTracking, TrackingEvent, ShipmentStatus 
 let browserPromise: Promise<Browser> | null = null;
 function getBrowser(): Promise<Browser> {
   if (!browserPromise) {
-    browserPromise = chromium.launch({ headless: false, channel: "chrome" });
+    // Bundled Chromium (no channel:"chrome") - Google ships no ARM Chrome
+    // build, and this box is aarch64, so the bundled binary is what runs.
+    // headless:false stays - FedEx's Akamai holds up better headed under Xvfb.
+    browserPromise = chromium.launch({ headless: false });
   }
   return browserPromise;
 }
