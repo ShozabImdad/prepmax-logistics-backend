@@ -98,13 +98,11 @@ function esc(s: unknown): string {
   );
 }
 
-// Urdu legal/terms notice printed at the bottom of the AWB and Receipt only.
-// (Intentionally NOT shown on the small shipping label.) Kept as a single
-// constant so both templates render identical wording. NOTE: this string is
-// Urdu (RTL) text, not markup — it is inserted via ${URDU_NOTICE} inside
-// elements that already carry dir="rtl" styling (.urdu-notice), so it is
-// intentionally not passed through esc() beyond what's already safe plain
-// text.
+// Urdu legal/terms notice — INTERNATIONAL AWB and Receipt only.
+// (Not shown on domestic orders, and not on the small shipping label.)
+// NOTE: this string is Urdu (RTL) text, not markup — inserted via
+// ${termsNotice(d)} inside elements that already carry dir="rtl" styling
+// (.urdu-notice), so it is intentionally not passed through esc().
 const URDU_NOTICE =
   "ٹوٹنے والی اشیاء کی کوئی گارنٹی نہیں ۔۔۔ پارسل گم ہونے کی صورت میں زیادہ سے زیادہ 100 ڈالر کلیم کمپنی ادا کرے گی نیز انشورنس کے بغیر کاغذات کے گم ہونے کی صورت میں صرف بکنگ کی رقم کی واپسی ہوگی ۔ ۔ ۔ اگر اس ملک کی گورنمنٹ یا اس ملک کا کستم کسی قسم کا کوئی ٹیکس ڈیوٹی لگاتا ہے تو وہ کسٹمر ادا کرے گا۔ میں نے اوپر ذکر کردہ تمام شرائط و ضوابط کو پڑھ لیا ہے اور اس سے اتفاق کرتا/کرتی ہوں۔"
 ;
@@ -119,6 +117,12 @@ const URDU_NOT_INSURED =
 // Short forms for the small shipping label.
 const URDU_INSURED_SHORT = "بیمہ شدہ — نقصان کی صورت میں کمپنی ہرجانہ ادا کرے گی";
 const URDU_NOT_INSURED_SHORT = "بغیر بیمہ — نقصان کی صورت میں کمپنی ذمہ دار نہیں";
+
+/** Bottom terms block — international AWB/receipt only. */
+function termsNotice(d: DocData): string {
+  if (d.shipmentType !== "international") return "";
+  return `<div class="urdu-notice">${URDU_NOTICE}</div>`;
+}
 
 /** Insurance line for AWB / receipt. Empty unless the order is domestic. */
 function insuranceNotice(d: DocData): string {
@@ -342,7 +346,7 @@ export function awbHtml(d: DocData, barcode: string): string {
     </div>
 
     ${insuranceNotice(d)}
-    <div class="urdu-notice">${URDU_NOTICE}</div>
+    ${termsNotice(d)}
 
     <div class="foot">
       Issued by Prep Max Logistics · ${esc(d.branchName)}, ${esc(d.branchCity)} · Place of Execution: ${esc(d.branchCity)} · Generated ${fmtDate(new Date().toISOString())}.
@@ -427,7 +431,7 @@ export function receiptHtml(d: DocData, barcode: string): string {
     </div>
 
     ${insuranceNotice(d)}
-    <div class="urdu-notice">${URDU_NOTICE}</div>
+    ${termsNotice(d)}
 
     <div class="foot">
       Thank you for shipping with Prep Max Logistics. This receipt confirms your booking${d.notes ? ` · Note: ${esc(d.notes)}` : ""}.
