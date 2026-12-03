@@ -109,6 +109,24 @@ const URDU_NOTICE =
   "ٹوٹنے والی اشیاء کی کوئی گارنٹی نہیں ۔۔۔ پارسل گم ہونے کی صورت میں زیادہ سے زیادہ 100 ڈالر کلیم کمپنی ادا کرے گی نیز انشورنس کے بغیر کاغذات کے گم ہونے کی صورت میں صرف بکنگ کی رقم کی واپسی ہوگی ۔ ۔ ۔ اگر اس ملک کی گورنمنٹ یا اس ملک کا کستم کسی قسم کا کوئی ٹیکس ڈیوٹی لگاتا ہے تو وہ کسٹمر ادا کرے گا۔ میں نے اوپر ذکر کردہ تمام شرائط و ضوابط کو پڑھ لیا ہے اور اس سے اتفاق کرتا/کرتی ہوں۔"
 ;
 
+// Insurance wording for DOMESTIC shipments only (printed on the receipt, the
+// air waybill and the shipping label). International / unspecified orders get
+// nothing extra. Urdu (RTL) text, same rules as URDU_NOTICE above.
+const URDU_INSURED =
+  "یہ پارسل بیمہ شدہ ہے۔ پارسل گم ہونے یا نقصان کی صورت میں کمپنی ہرجانہ ادا کرنے کی ذمہ دار ہوگی۔";
+const URDU_NOT_INSURED =
+  "یہ پارسل بیمہ شدہ نہیں ہے۔ پارسل گم ہونے یا نقصان کی صورت میں کمپنی کسی قسم کے ہرجانے کی ذمہ دار نہیں ہوگی۔";
+// Short forms for the small shipping label.
+const URDU_INSURED_SHORT = "بیمہ شدہ — نقصان کی صورت میں کمپنی ہرجانہ ادا کرے گی";
+const URDU_NOT_INSURED_SHORT = "بغیر بیمہ — نقصان کی صورت میں کمپنی ذمہ دار نہیں";
+
+/** Insurance line for AWB / receipt. Empty unless the order is domestic. */
+function insuranceNotice(d: DocData): string {
+  if (d.shipmentType !== "domestic") return "";
+  const text = d.isInsured ? URDU_INSURED : URDU_NOT_INSURED;
+  return `<div class="urdu-notice urdu-insurance ${d.isInsured ? "ins-yes" : "ins-no"}">${text}</div>`;
+}
+
 // Customer/carrier-facing label for an order's declared contents.
 // "documents" prints exactly as before (unchanged); any non-documents value
 // (currently just "merchandise") prints as "Non-Docs/Parcel" instead of the
@@ -193,6 +211,11 @@ export const SHARED_CSS = `
     margin-top: 10px;
     padding-top: 6px;
     border-top: 1px solid #ccc;
+  }
+  /* Must come after .urdu-notice so it wins on equal specificity. */
+  .urdu-notice.urdu-insurance {
+    font-size: 10.5px; font-weight: 700; line-height: 1.9;
+    border: 1px solid #333; border-radius: 3px; padding: 4px 8px; margin-bottom: 4px;
   }
 `;
 
@@ -318,6 +341,7 @@ export function awbHtml(d: DocData, barcode: string): string {
       </div>
     </div>
 
+    ${insuranceNotice(d)}
     <div class="urdu-notice">${URDU_NOTICE}</div>
 
     <div class="foot">
@@ -402,6 +426,7 @@ export function receiptHtml(d: DocData, barcode: string): string {
       Track your shipment anytime at Prep Max Logistics using tracking number <strong>${esc(d.trackingCode)}</strong>.
     </div>
 
+    ${insuranceNotice(d)}
     <div class="urdu-notice">${URDU_NOTICE}</div>
 
     <div class="foot">
@@ -416,7 +441,8 @@ export function receiptHtml(d: DocData, barcode: string): string {
 // Small fixed-size label. Uses its own `.label-page` class instead of
 // `.page`, so it can never collide with / override the A4 `.page` used by
 // the AWB and Receipt above. A visible border wraps the whole label.
-// The Urdu notice is intentionally NOT rendered on this label.
+// The general Urdu terms notice is intentionally NOT rendered on this label;
+// only the short domestic insurance line is (domestic orders only).
 // ============================================================================
 export function shippingBillHtml(d: DocData, barcode: string): string {
   const isDox = d.contentsNature === "documents";
@@ -443,7 +469,11 @@ export function shippingBillHtml(d: DocData, barcode: string): string {
 
   const pieces = `${String(d.pieceCount).padStart(1, "0")} / ${String(d.pieceCount).padStart(1, "0")}`;
 
-  return `<!doctype html><html><head><meta charset="utf-8"><style>${SHARED_CSS}
+  const insuredRow = d.shipmentType === "domestic"
+    ? `<div class="ins-row">${d.isInsured ? URDU_INSURED_SHORT : URDU_NOT_INSURED_SHORT}</div>`
+    : "";
+
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${urduFontFaceCss}${SHARED_CSS}
     /* Standalone label page — deliberately NOT named .page. */
     .label-page {
       width: 386px;
@@ -476,7 +506,10 @@ export function shippingBillHtml(d: DocData, barcode: string): string {
     .bill .meta .v { font-size:10.5px; margin-top:2px; }
     .bill .awb { padding:8px; font-weight:800; font-size:11px; border-bottom:1px solid #000; }
     .bill .barcodewrap { position:relative; padding:10px 8px; display:flex; align-items:center; justify-content:space-between; flex:1 1 auto; }
-    .bill .barcodewrap .barcode-img { height:86px; width:auto; max-width:100%; }
+    .bill .ins-row { direction:rtl; text-align:center; unicode-bidi:isolate; border-top:1.5px solid #000; padding:3px 6px; font-size:10px; font-weight:700; line-height:1.9;
+      font-family:"Noto Nastaliq Urdu","Jameel Noori Nastaleeq","Urdu Typesetting","Segoe UI",Arial,sans-serif; }
+    .bill .barcodewrap { min-height:0; overflow:hidden; }
+    .bill .barcodewrap .barcode-img { height:86px; max-height:100%; width:auto; max-width:100%; }
     .bill .barcodewrap .logo-img { position:absolute; right:8px; bottom:0px; top:10px; height:32px; width:auto; object-fit:contain; opacity:0.85; }
   </style></head><body>
   <div class="label-page">
@@ -545,6 +578,7 @@ export function shippingBillHtml(d: DocData, barcode: string): string {
         <img class="barcode-img" src="${barcode}" alt="barcode">
         ${logoDataUri ? `<img class="logo-img" src="${logoDataUri}" alt="Prep Max Logistics">` : ""}
       </div>
+      ${insuredRow}
     </div>
   </div>
   </body></html>`;

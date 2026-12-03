@@ -5,14 +5,25 @@
 import { Router } from "express";
 import { asyncHandler } from "../../lib/http.js";
 import { requireStaff, requirePermission, requireCustomer } from "../../middleware/auth.js";
-import { isCustomer } from "../auth/types.js";
+import { isCustomer, isStaff } from "../auth/types.js";
 import { loadDocData } from "./data.js";
 import { barcodeDataUri } from "./barcode.js";
 import { awbHtml, receiptHtml,shippingBillHtml  } from "./templates.js";
 import { htmlToPdf } from "./pdf.js";
+import { canAccessShipmentType, effectiveOrderScope } from "../orders/order-scope.js";
 
 function pubId(v: string | string[] | undefined): string {
   return Array.isArray(v) ? v[0] ?? "" : v ?? "";
+}
+
+function denyDocOutsideScope(req: { auth?: unknown }, data: { shipmentType: string | null }, res: { status: (n: number) => { json: (b: unknown) => unknown } }): boolean {
+  const staff = req.auth;
+  if (!isStaff(staff as never)) return false;
+  if (canAccessShipmentType(staff as never, data.shipmentType)) return false;
+  res.status(403).json({
+    error: `Your account is limited to ${effectiveOrderScope(staff as never)} orders`,
+  });
+  return true;
 }
 
 export const documentRouter: Router = Router();       // staff: /api/orders/:publicId/...
@@ -26,6 +37,7 @@ documentRouter.get(
   asyncHandler(async (req, res) => {
     const data = await loadDocData(req.db!, pubId(req.params.publicId));
     if (!data) return res.status(404).json({ error: "Order not found" });
+    if (denyDocOutsideScope(req, data, res)) return;
     const barcode = await barcodeDataUri(data.trackingCode);
 const pdf = await htmlToPdf(awbHtml(data, barcode), { format: "A4" });
 
@@ -43,6 +55,7 @@ documentRouter.get(
   asyncHandler(async (req, res) => {
     const data = await loadDocData(req.db!, pubId(req.params.publicId));
     if (!data) return res.status(404).json({ error: "Order not found" });
+    if (denyDocOutsideScope(req, data, res)) return;
     const barcode = await barcodeDataUri(data.trackingCode);
   const pdf = await htmlToPdf(receiptHtml(data, barcode), { format: "A4" });
     res.setHeader("content-type", "application/pdf");
@@ -57,6 +70,7 @@ documentRouter.get(
   asyncHandler(async (req, res) => {
     const data = await loadDocData(req.db!, pubId(req.params.publicId));
     if (!data) return res.status(404).json({ error: "Order not found" });
+    if (denyDocOutsideScope(req, data, res)) return;
     const barcode = await barcodeDataUri(data.awbNumber || data.trackingCode);
   const pdf = await htmlToPdf(shippingBillHtml(data, barcode), { width: "386px", height: "575px" });
     res.setHeader("content-type", "application/pdf");

@@ -70,6 +70,7 @@ authRouter.post(
         fullName: p.fullName,
         permissions: isStaff(p) ? [...p.permissions] : undefined,
         roleNames: isStaff(p) ? p.roleNames : undefined,
+        orderScope: isStaff(p) ? p.orderScope : undefined,
       },
     });
   }),
@@ -233,6 +234,7 @@ authRouter.get(
         fullName: p.fullName,
         permissions: isStaff(p) ? [...p.permissions] : undefined,
         roleNames: isStaff(p) ? p.roleNames : undefined,
+        orderScope: isStaff(p) ? p.orderScope : undefined,
       },
     });
   }),

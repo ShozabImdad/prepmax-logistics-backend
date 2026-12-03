@@ -95,11 +95,16 @@ interface OrderInfo {
   customerId: string | null;
   customerName: string | null;
   customerEmail: string | null;
+  senderName: string | null;
+  senderEmail: string | null;
+  receiverName: string | null;
+  receiverEmail: string | null;
 }
 
 async function loadOrderInfo(sql: Sql, orderId: string): Promise<OrderInfo | null> {
   const { rows } = await sql.query(
-    `SELECT o.tracking_code, o.customer_id, c.full_name AS customer_name, c.email AS customer_email
+    `SELECT o.tracking_code, o.customer_id, c.full_name AS customer_name, c.email AS customer_email,
+            o.sender_name, o.sender_email, o.receiver_name, o.receiver_email
        FROM orders o LEFT JOIN customers c ON c.id = o.customer_id
       WHERE o.id = $1`,
     [orderId],
@@ -111,10 +116,41 @@ async function loadOrderInfo(sql: Sql, orderId: string): Promise<OrderInfo | nul
     customerId: r.customer_id,
     customerName: r.customer_name,
     customerEmail: r.customer_email,
+    senderName: r.sender_name,
+    senderEmail: r.sender_email,
+    receiverName: r.receiver_name,
+    receiverEmail: r.receiver_email,
   };
 }
 
-// Send a customer email + record it in email_log.
+// Everyone who should receive the order emails: the customer account, the
+// sender and the receiver entered on the order. De-duplicated by address
+// (case-insensitive) so nobody gets the same email twice — e.g. when the
+// sender's email is the same as the customer account's email.
+function orderRecipients(
+  info: OrderInfo,
+): { email: string; name: string; audience: "customer" | "receiver" }[] {
+  const candidates = [
+    { email: info.customerEmail, name: info.customerName, audience: "customer" as const },
+    { email: info.senderEmail, name: info.senderName, audience: "customer" as const },
+    { email: info.receiverEmail, name: info.receiverName, audience: "receiver" as const },
+  ];
+  const seen = new Set<string>();
+  const out: { email: string; name: string; audience: "customer" | "receiver" }[] = [];
+  for (const c of candidates) {
+    const email = (c.email ?? "").trim();
+    if (!email) continue;
+    const key = email.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ email, name: c.name?.trim() || (c.audience === "receiver" ? "there" : "Customer"), audience: c.audience });
+  }
+  return out;
+}
+
+// Send the email to the customer, sender and receiver + record each in
+// email_log. One failing address never blocks the others, and a logging
+// error is swallowed so a retry can't re-send to people already emailed.
 async function emailCustomer(
   branchId: string,
   orderId: string,
@@ -122,19 +158,29 @@ async function emailCustomer(
   template: CustomerEmailTemplate,
   statusText?: string,
 ): Promise<void> {
-  if (!info.customerEmail) return; // no customer / no address to email
-  const { subject, html, attachments } = renderCustomerEmail(template, {
-    customerName: info.customerName ?? "Customer",
-    trackingCode: info.trackingCode,
-    statusText,
-  });
-  const result = await sendEmail({ to: info.customerEmail, subject, html, attachments });
-  await withBranch(branchId, (sql) =>
-    logEmail((fn) => fn(sql), {
-      branchId, orderId, customerId: info.customerId, toEmail: info.customerEmail!,
-      template, result,
-    }),
-  );
+  for (const rcpt of orderRecipients(info)) {
+    try {
+      const { subject, html, attachments } = renderCustomerEmail(template, {
+        customerName: rcpt.name,
+        trackingCode: info.trackingCode,
+        statusText,
+        audience: rcpt.audience,
+        senderName: info.senderName,
+      });
+      const result = await sendEmail({ to: rcpt.email, subject, html, attachments });
+      await withBranch(branchId, (sql) =>
+        logEmail((fn) => fn(sql), {
+          branchId, orderId, customerId: info.customerId, toEmail: rcpt.email,
+          template, result,
+        }),
+      );
+    } catch (err) {
+      console.error(
+        `[events] email to ${rcpt.email} (${template}) failed:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
 }
 
 // Create a customer-portal in-app notification (best-effort; no-op if the

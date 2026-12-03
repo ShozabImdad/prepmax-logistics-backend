@@ -33,6 +33,9 @@ export interface DocData {
   originCountry: string | null;
   destinationCountry: string | null;
   carrier: string | null;
+  shipmentType: string | null;
+  /** Domestic-only: whether the parcel is insured (drives the Urdu liability wording). */
+  isInsured: boolean;
   contentsNature: string | null;
   declaredValue: number | null;
   currency: string | null;
@@ -135,6 +138,8 @@ export async function loadDocData(run: Run, orderPublicId: string): Promise<DocD
   originCountry: o.origin_country,
   destinationCountry: o.destination_country,
   carrier,
+  shipmentType: o.shipment_type ?? null,
+  isInsured: o.shipment_type === "domestic" && o.is_insured === true,
   contentsNature: o.contents_nature,
   declaredValue: o.declared_total != null ? Number(o.declared_total) : null,
   currency: o.declared_currency,

@@ -8,6 +8,7 @@
 import type { Sql } from "../../db/pool.js";
 import { publicId, trackingCode, awbNumber } from "../../lib/ids.js";
 import { computeBoxWeights } from "../../lib/weight.js";
+import { assertCarrierMatchesType, getOrderShipmentType } from "./carrier-types.js";
 import type { CreateOrderInput, BoxInput, LegInput } from "./schema.js";
 
 export type Creator =
@@ -120,6 +121,11 @@ export async function createOrder(
     const { branchId, customerId, createdVia } = await resolveBranchAndCustomer(sql, creator, input);
     const divisor = await branchDivisor(sql, branchId);
 
+    // Only domestic orders can be insured.
+    if (input.isInsured && input.shipmentType !== "domestic") {
+      throw new OrderError(400, "Insurance can only be set on a domestic order.");
+    }
+
     const orderStatus = createdVia === "customer" ? "pending_approval" : "awaiting_carrier";
     const createdBy = creator.kind === "staff" ? creator.userId : null;
 
@@ -143,7 +149,7 @@ export async function createOrder(
           price, price_currency, payment_status, amount_paid,
           declared_total, declared_currency,
           handling_flags, notes, created_by,
-          shipment_type
+          shipment_type, is_insured
        ) VALUES (
           $1,$2,$3,$4,$5,$6,$7,
           $8,$9,$10,$11,$12,$13,
@@ -155,7 +161,7 @@ export async function createOrder(
           $37,$38,$39,$40,
           $41,$42,
           $43,$44,$45,
-          $46
+          $46,$47
        ) RETURNING id, public_id, tracking_code`,
       [
         publicId(), trackingCode(), awbNumber(), branchId, customerId,
@@ -169,7 +175,7 @@ export async function createOrder(
         input.price ?? null, input.priceCurrency, input.paymentStatus ?? "unpaid", input.amountPaid ?? 0,
         declaredTotal || null, input.declaredCurrency,
         input.handlingFlags, input.notes ?? null, createdBy,
-        input.shipmentType ?? null,
+        input.shipmentType ?? null, input.isInsured === true,
       ],
     );
     const order = rows[0]!;
@@ -195,6 +201,10 @@ async function attachLegsInTx(
   branchId: string,
   legs: LegInput[],
 ): Promise<void> {
+  // Reject carriers whose type conflicts with the order's shipment type.
+  const orderType = await getOrderShipmentType(sql, orderId);
+  for (const leg of legs) assertCarrierMatchesType(orderType, leg.carrier);
+
   // Determine the next sequence number for this order.
   const { rows } = await sql.query<{ max: number | null }>(
     "SELECT max(sequence) AS max FROM shipment_legs WHERE order_id = $1",

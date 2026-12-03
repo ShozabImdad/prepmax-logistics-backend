@@ -8,6 +8,8 @@
 
 import type { Sql } from "../../db/pool.js";
 import { publicId } from "../../lib/ids.js";
+import type { StaffPrincipal } from "../auth/types.js";
+import { effectiveOrderScope } from "../orders/order-scope.js";
 import type {
   CreateVendorInput, UpdateVendorInput,
   CreateInvoiceInput, UpdateInvoiceInput, InvoiceItemInput,
@@ -18,6 +20,26 @@ import type {
 } from "./schema.js";
 
 type Run = <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>;
+
+/** Hide invoices that link any order outside this staff member's order_scope. */
+function invoiceOrderScopeSql(staff: StaffPrincipal | undefined, invoiceAlias = "i"): string | null {
+  if (!staff) return null;
+  const scope = effectiveOrderScope(staff);
+  if (scope === "both") return null;
+  return `NOT EXISTS (
+    SELECT 1 FROM (
+      SELECT o.shipment_type AS st
+        FROM invoice_orders io
+        JOIN orders o ON o.id = io.order_id
+       WHERE io.invoice_id = ${invoiceAlias}.id
+      UNION ALL
+      SELECT o2.shipment_type AS st
+        FROM orders o2
+       WHERE o2.id = ${invoiceAlias}.order_id
+    ) t
+    WHERE t.st IS NOT NULL AND t.st <> '${scope}'
+  )`;
+}
 
 // Re-derive an invoice's amount_paid/status from its payments + any credit
 // notes referencing it. Shared by payment create/delete AND credit-note
@@ -455,7 +477,15 @@ function mapInvoice(r: Record<string, unknown>): InvoiceRow {
 
 export async function listInvoices(
   run: Run,
-  opts: { status?: string; q?: string; branchPublicId?: string; customerPublicId?: string; limit?: number; offset?: number } = {},
+  opts: {
+    status?: string;
+    q?: string;
+    branchPublicId?: string;
+    customerPublicId?: string;
+    limit?: number;
+    offset?: number;
+    scopeStaff?: StaffPrincipal;
+  } = {},
 ): Promise<{ rows: InvoiceRow[]; total: number }> {
   return run(async (sql) => {
     const conds: string[] = [];
@@ -476,6 +506,8 @@ export async function listInvoices(
       params.push(opts.customerPublicId);
       conds.push(`cu.public_id = $${params.length}`);
     }
+    const scopePred = invoiceOrderScopeSql(opts.scopeStaff, "i");
+    if (scopePred) conds.push(scopePred);
     const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
     const limit = Math.min(opts.limit ?? 300, 1000);
     const offset = Math.max(opts.offset ?? 0, 0);

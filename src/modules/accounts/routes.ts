@@ -258,6 +258,8 @@ const managerInput = z.object({
   // roles.id (raw uuid) — same id the permissions page already uses.
   // Optional: omitted falls back to the global "Branch Manager" role.
   roleId: z.string().uuid().optional(),
+  // Which shipment types this staff may work with. Default both.
+  orderScope: z.enum(["domestic", "international", "both"]).optional(),
 });
 accountsRouter.post(
   "/managers",
@@ -330,18 +332,24 @@ if (grantingBranchManagerRole && actor.role !== "super_admin") {
           }
         }
 
-        const { rows } = await sql.query<{ id: string; public_id: string; email: string; full_name: string; branch_id: string }>(
-          `INSERT INTO users (public_id, branch_id, role, email, password_hash, full_name)
-           VALUES ($1,$2,'branch_manager',$3,$4,$5)
-           RETURNING id, public_id, email, full_name, branch_id`,
-          [publicId(), b.rows[0].id, parsed.data.email, hash, parsed.data.fullName],
+        const orderScope = parsed.data.orderScope ?? "both";
+        const { rows } = await sql.query<{ id: string; public_id: string; email: string; full_name: string; branch_id: string; order_scope: string }>(
+          `INSERT INTO users (public_id, branch_id, role, email, password_hash, full_name, order_scope)
+           VALUES ($1,$2,'branch_manager',$3,$4,$5,$6)
+           RETURNING id, public_id, email, full_name, branch_id, order_scope`,
+          [publicId(), b.rows[0].id, parsed.data.email, hash, parsed.data.fullName, orderScope],
         );
         const newUser = rows[0]!;
         await sql.query(
           `INSERT INTO user_roles (user_id, role_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`,
           [newUser.id, roleId],
         );
-        return { publicId: newUser.public_id, email: newUser.email, fullName: newUser.full_name };
+        return {
+          publicId: newUser.public_id,
+          email: newUser.email,
+          fullName: newUser.full_name,
+          orderScope: newUser.order_scope,
+        };
       });
       return res.status(201).json({ manager: row });
     } catch (err) {

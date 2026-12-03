@@ -54,6 +54,10 @@ const orderCore = {
   // the admin may attach and lets the orders list be filtered by kind.
   shipmentType: z.enum(["domestic", "international"]).optional(),
 
+  // Insurance flag. Only meaningful for domestic orders (rejected otherwise).
+  // Drives the Urdu liability wording on the receipt / AWB / shipping label.
+  isInsured: z.boolean().optional(),
+
   serviceType: z.string().optional(),
   serviceLevel: z.enum(["Standard", "Express", "Economy", "Freight"]).optional(),
   contentsNature: z.enum(["documents", "merchandise"]).optional(),
@@ -87,6 +91,7 @@ export const editOrderSchema = z.object({
   originCountry: z.string().optional(),
   destinationCountry: z.string().optional(),
   shipmentType: z.enum(["domestic", "international"]).optional(),
+  isInsured: z.boolean().optional(),
   serviceType: z.string().optional(),
   serviceLevel: z.enum(["Standard", "Express", "Economy", "Freight"]).optional(),
   contentsNature: z.enum(["documents", "merchandise"]).optional(),

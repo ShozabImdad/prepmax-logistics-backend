@@ -42,6 +42,7 @@ staffRouter.get(
       const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
       const users = await sql.query(
         `SELECT u.id, u.public_id, u.full_name, u.email, u.role, u.is_active, u.created_at,
+                u.order_scope,
                 b.name AS branch_name, b.public_id AS branch_public_id
            FROM users u LEFT JOIN branches b ON b.id = u.branch_id
            ${where}
@@ -65,6 +66,7 @@ staffRouter.get(
       staff: rows.users.map((u) => ({
         publicId: u.public_id, fullName: u.full_name, email: u.email, role: u.role,
         isActive: u.is_active, createdAt: u.created_at,
+        orderScope: u.order_scope ?? "both",
         branchName: u.branch_name, branchPublicId: u.branch_public_id,
         assignedRoles: rolesByUser.get(u.id) ?? [],
       })),
@@ -78,6 +80,7 @@ const staffEdit = z.object({
   fullName: z.string().min(1).optional(),
   isActive: z.boolean().optional(),
   branchPublicId: z.string().optional(), // reassign a manager to another branch — super-admin only, see below
+  orderScope: z.enum(["domestic", "international", "both"]).optional(),
 });
 staffRouter.patch(
   "/:publicId",
@@ -89,6 +92,10 @@ staffRouter.patch(
     const parsed = staffEdit.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Invalid staff edit" });
     const pid = String(req.params.publicId ?? "");
+    // Same rule as roles: you cannot change your own order_scope.
+    if (parsed.data.orderScope !== undefined && pid === staffReq.publicId) {
+      return res.status(403).json({ error: "You cannot change your own order access" });
+    }
     const updated = await withSuperAdminAllBranches(async (sql) => {
 
 // RBAC guard: holding accounts.edit is not enough to touch a Super
@@ -139,6 +146,7 @@ staffRouter.patch(
       const push = (col: string, v: unknown) => { vals.push(v); set.push(`${col} = $${vals.length}`); };
       if (parsed.data.fullName !== undefined) push("full_name", parsed.data.fullName);
       if (parsed.data.isActive !== undefined) push("is_active", parsed.data.isActive);
+      if (parsed.data.orderScope !== undefined) push("order_scope", parsed.data.orderScope);
       // Only actually touch branch_id when it's a real change (super-admin
       // reassigning, or the value differs from what's already set) — avoids
       // an unnecessary write on every edit just because the form echoes it back.

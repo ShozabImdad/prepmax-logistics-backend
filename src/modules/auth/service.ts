@@ -18,7 +18,8 @@ import { generateResetToken, hashResetToken, RESET_TOKEN_TTL_MS } from "../../li
 import { sendPasswordResetEmail, buildResetUrl } from "./reset-email.js";
 import { sendPasswordUpdatedEmail } from "./password-updated-email.js";
 import { config } from "../../config/env.js";
-import type { Principal, StaffPrincipal, CustomerPrincipal, StaffRole } from "./types.js";
+import type { Principal, StaffPrincipal, CustomerPrincipal, StaffRole, OrderScope } from "./types.js";
+import { parseOrderScope } from "../orders/order-scope.js";
 
 interface UserRow {
   id: string;
@@ -29,6 +30,7 @@ interface UserRow {
   password_hash: string;
   full_name: string;
   is_active: boolean;
+  order_scope: string;
 }
 interface CustomerRow {
   id: string;
@@ -86,7 +88,7 @@ export interface LoginResult {
 export async function loginStaff(email: string, password: string): Promise<LoginResult | null> {
   const user = await withoutContext(async (sql) => {
     const { rows } = await sql.query<UserRow>(
-      `SELECT id, public_id, branch_id, role, email, password_hash, full_name, is_active
+      `SELECT id, public_id, branch_id, role, email, password_hash, full_name, is_active, order_scope
          FROM users WHERE lower(email) = lower($1)`,
       [email],
     );
@@ -108,6 +110,7 @@ export async function loginStaff(email: string, password: string): Promise<Login
     fullName: user.full_name,
     permissions,
     roleNames,
+    orderScope: parseOrderScope(user.order_scope) as OrderScope,
   };
   return { sessionId, principal };
 }
@@ -147,7 +150,7 @@ export async function resolvePrincipal(sessionId: string): Promise<Principal | n
   if (session.principal === "user" && session.user_id) {
     const user = await withoutContext(async (sql) => {
       const { rows } = await sql.query<UserRow>(
-        `SELECT id, public_id, branch_id, role, email, password_hash, full_name, is_active
+        `SELECT id, public_id, branch_id, role, email, password_hash, full_name, is_active, order_scope
            FROM users WHERE id = $1`,
         [session.user_id],
       );
@@ -166,6 +169,7 @@ export async function resolvePrincipal(sessionId: string): Promise<Principal | n
       fullName: user.full_name,
       permissions,
       roleNames,
+      orderScope: parseOrderScope(user.order_scope) as OrderScope,
     };
   }
 

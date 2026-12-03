@@ -41,6 +41,7 @@ import { Router, type Request, type Response } from "express";
 import { asyncHandler } from "../../lib/http.js";
 import { requireStaff, requirePermission } from "../../middleware/auth.js";
 import { isStaff } from "../auth/types.js";
+import { canAccessShipmentType, effectiveOrderScope } from "../orders/order-scope.js";
 import { htmlToPdf } from "../documents/pdf.js";
 import { invoiceHtml, vendorBillHtml, ledgerHtml } from "./templates.js";
 import {
@@ -313,10 +314,43 @@ financeRouter.get(
     const q = str(req.query.q);
     const branchPublicId = str(req.query.branchPublicId);
     const { limit, offset } = paging(req, 300);
-    const { rows: invoices, total } = await listInvoices(req.db!, { status, q, branchPublicId, limit, offset });
+    const staff = req.auth!;
+    if (!isStaff(staff)) return res.status(403).json({ error: "Staff only" });
+    const { rows: invoices, total } = await listInvoices(req.db!, {
+      status, q, branchPublicId, limit, offset, scopeStaff: staff,
+    });
     return res.json({ invoices, total, limit, offset });
   }),
 );
+
+async function assertInvoiceInOrderScope(
+  req: Request,
+  res: Response,
+  invoice: { orderPublicIds?: string[] },
+): Promise<boolean> {
+  const staff = req.auth!;
+  if (!isStaff(staff)) {
+    res.status(403).json({ error: "Staff only" });
+    return false;
+  }
+  if (effectiveOrderScope(staff) === "both") return true;
+  const ids = invoice.orderPublicIds ?? [];
+  if (!ids.length) return true;
+  const typesOk = await req.db!(async (sql) => {
+    const { rows: typeRows } = await sql.query<{ shipment_type: string | null }>(
+      `SELECT shipment_type FROM orders WHERE public_id = ANY($1::text[])`,
+      [ids],
+    );
+    return typeRows.every((r) => canAccessShipmentType(staff, r.shipment_type));
+  });
+  if (!typesOk) {
+    res.status(403).json({
+      error: `Your account is limited to ${effectiveOrderScope(staff)} orders`,
+    });
+    return false;
+  }
+  return true;
+}
 
 financeRouter.get(
   "/invoices/:publicId",
@@ -324,6 +358,7 @@ financeRouter.get(
   asyncHandler(async (req, res) => {
     try {
       const invoice = await getInvoice(req.db!, param(req.params.publicId));
+      if (!(await assertInvoiceInOrderScope(req, res, invoice))) return;
       return res.json({ invoice });
     } catch (err) {
       return handleFinanceError(err, res);
@@ -337,6 +372,7 @@ financeRouter.get(
   asyncHandler(async (req, res) => {
     try {
       const invoice = await getInvoice(req.db!, param(req.params.publicId));
+      if (!(await assertInvoiceInOrderScope(req, res, invoice))) return;
       if (invoice.isCreditNote) {
         return res.status(400).json({ error: "Credit notes don't have a PDF — only debit invoices do" });
       }
@@ -361,6 +397,25 @@ financeRouter.post(
     const staff = req.auth!;
     if (!isStaff(staff)) return res.status(403).json({ error: "Staff only" });
     try {
+      const orderIds = [
+        ...(parsed.data.orderPublicId ? [parsed.data.orderPublicId] : []),
+        ...(parsed.data.orderPublicIds ?? []),
+        ...(parsed.data.items ?? []).map((it) => it.orderPublicId).filter((id): id is string => !!id),
+      ];
+      if (orderIds.length && effectiveOrderScope(staff) !== "both") {
+        const ok = await req.db!(async (sql) => {
+          const { rows: typeRows } = await sql.query<{ public_id: string; shipment_type: string | null }>(
+            `SELECT public_id, shipment_type FROM orders WHERE public_id = ANY($1::text[])`,
+            [[...new Set(orderIds)]],
+          );
+          return typeRows.every((r) => canAccessShipmentType(staff, r.shipment_type));
+        });
+        if (!ok) {
+          return res.status(403).json({
+            error: `Your account is limited to ${effectiveOrderScope(staff)} orders`,
+          });
+        }
+      }
       const branchId = await resolveBranchId(req, staff, parsed.data.branchPublicId);
       const invoice = await createInvoice(req.db!, branchId, staff.userId, parsed.data);
       return res.status(201).json({ invoice });
@@ -379,6 +434,8 @@ financeRouter.patch(
       return res.status(400).json({ error: "Invalid invoice update", details: parsed.error.flatten() });
     }
     try {
+      const existing = await getInvoice(req.db!, param(req.params.publicId));
+      if (!(await assertInvoiceInOrderScope(req, res, existing))) return;
       const invoice = await updateInvoice(req.db!, param(req.params.publicId), parsed.data);
       return res.json({ invoice });
     } catch (err) {
@@ -392,6 +449,8 @@ financeRouter.delete(
   requireStaff, requirePermission("finance.manage"),
   asyncHandler(async (req, res) => {
     try {
+      const existing = await getInvoice(req.db!, param(req.params.publicId));
+      if (!(await assertInvoiceInOrderScope(req, res, existing))) return;
       await deleteInvoice(req.db!, param(req.params.publicId));
       return res.json({ ok: true });
     } catch (err) {

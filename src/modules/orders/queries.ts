@@ -2,12 +2,15 @@
 // detail. All run through the request's branch-context runner (RLS applied).
 
 import type { Sql } from "../../db/pool.js";
+import type { StaffPrincipal } from "../auth/types.js";
+import { assertCarrierMatchesType, carrierAllowedForOrderType, getOrderShipmentType } from "./carrier-types.js";
 import { OrderError, attachLegsInTx, insertBoxesAndItems } from "./service.js";
 import type { LegInput, EditOrderInput } from "./schema.js";
 import { redactCarrier, cleanEventText, cleanEventLocation } from "../tracking/sanitize.js";
 import { lookupDeliveryRange } from "./delivery-times.js";
 import { addWorkingDays, toDateOnly } from "../../lib/working-days.js";
 import { recomputeTotals } from "../manifest/queries.js";
+import { orderScopeSqlPredicate } from "./order-scope.js";
 
 type Run = <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>;
 
@@ -120,6 +123,33 @@ export async function editOrder(
       }
     }
 
+    // Changing the shipment type must not leave legs of the other type behind.
+    if (input.shipmentType) {
+      const { rows: legRows } = await sql.query<{ sequence: number; carrier: string }>(
+        "SELECT sequence, carrier FROM shipment_legs WHERE order_id = $1 ORDER BY sequence",
+        [order.id],
+      );
+      const bad = legRows.filter((l) => !carrierAllowedForOrderType(input.shipmentType, l.carrier));
+      if (bad.length > 0) {
+        throw new OrderError(
+          409,
+          `Cannot set this order to ${input.shipmentType}: ${bad.map((l) => `Leg ${l.sequence} (${l.carrier})`).join(", ")} use a different carrier type. Change those carriers first.`,
+        );
+      }
+    }
+
+    // Insurance is domestic-only. Work out the type the order will have after
+    // this edit, reject "insured" on anything else, and clear the flag when the
+    // order is being moved away from domestic.
+    const { rows: curType } = await sql.query<{ shipment_type: string | null }>(
+      "SELECT shipment_type FROM orders WHERE id = $1",
+      [order.id],
+    );
+    const effectiveType = input.shipmentType ?? curType[0]?.shipment_type ?? null;
+    if (input.isInsured === true && effectiveType !== "domestic") {
+      throw new OrderError(400, "Insurance can only be set on a domestic order.");
+    }
+
     // Build a dynamic SET clause from provided fields. Map camelCase → column.
     const set: string[] = [];
     const vals: unknown[] = [];
@@ -174,6 +204,11 @@ export async function editOrder(
     if (input.originCountry !== undefined) push("origin_country", input.originCountry || null);
     if (input.destinationCountry !== undefined) push("destination_country", input.destinationCountry || null);
     if (input.shipmentType !== undefined) push("shipment_type", input.shipmentType || null);
+    if (input.isInsured !== undefined) {
+      push("is_insured", input.isInsured);
+    } else if (input.shipmentType !== undefined && effectiveType !== "domestic") {
+      push("is_insured", false); // moved off domestic: the flag no longer applies
+    }
     if (input.serviceType !== undefined) push("service_type", input.serviceType || null);
     if (input.serviceLevel !== undefined) push("service_level", input.serviceLevel || null);
     if (input.contentsNature !== undefined) push("contents_nature", input.contentsNature || null);
@@ -304,6 +339,10 @@ export async function editLeg(
     if (!leg) throw new OrderError(404, "Carrier leg not found");
 
     const newCarrier = patch.carrier ?? leg.carrier;
+    // Only re-validate when the carrier itself changes, so legacy legs can still have their tracking number fixed.
+    if (newCarrier !== leg.carrier) {
+      assertCarrierMatchesType(await getOrderShipmentType(sql, order.id), newCarrier);
+    }
     const newTracking = patch.trackingNumber ?? leg.carrier_tracking_number;
     if (!newTracking.trim()) throw new OrderError(400, "Tracking number cannot be empty");
 
@@ -411,6 +450,11 @@ export async function listOrders(
     carrier?: string;
     /** 'domestic' | 'international' | 'unspecified' — filter by shipment kind. */
     shipmentType?: string;
+    /**
+     * When set, further restrict to the staff member's order_scope
+     * (null shipment_type always included; SA / both = no extra filter).
+     */
+    scopeStaff?: StaffPrincipal;
     fromDate?: string;
     toDate?: string;
     excludeCancelled?: boolean;
@@ -492,6 +536,10 @@ export async function listOrders(
     } else if (shipmentType === "domestic" || shipmentType === "international") {
       params.push(shipmentType);
       conds.push(`orders.shipment_type = $${params.length}`);
+    }
+    if (opts.scopeStaff) {
+      const scopePred = orderScopeSqlPredicate(opts.scopeStaff, "orders");
+      if (scopePred) conds.push(scopePred);
     }
     const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
     params.push(Math.min(opts.limit ?? 50, 500));
@@ -684,6 +732,7 @@ export async function getOrderDetail(
       originCountry: order.origin_country,
       destinationCountry: order.destination_country,
       shipmentType: order.shipment_type ?? null,
+      isInsured: order.is_insured === true,
       serviceType: order.service_type,
       serviceLevel: order.service_level,
       estimatedDeliveryMin: order.estimated_delivery_min,
@@ -750,15 +799,21 @@ export async function listCarriers(run: Run): Promise<string[]> {
  */
 export async function listSyncableOrders(
   run: Run,
+  scopeStaff?: StaffPrincipal,
 ): Promise<{ id: string; publicId: string; trackingCode: string }[]> {
   return run(async (sql) => {
+    const conds = [
+      `o.order_status = 'active'`,
+      `EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.order_id = o.id)`,
+    ];
+    if (scopeStaff) {
+      const scopePred = orderScopeSqlPredicate(scopeStaff, "o");
+      if (scopePred) conds.push(scopePred);
+    }
     const { rows } = await sql.query<{ id: string; public_id: string; tracking_code: string }>(
       `SELECT o.id, o.public_id, o.tracking_code
          FROM orders o
-        WHERE o.order_status = 'active'
-          AND EXISTS (
-            SELECT 1 FROM shipment_legs sl WHERE sl.order_id = o.id
-          )
+        WHERE ${conds.join(" AND ")}
         ORDER BY o.last_synced_at NULLS FIRST, o.created_at ASC`,
     );
     return rows.map((r) => ({

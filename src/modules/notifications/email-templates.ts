@@ -37,6 +37,11 @@ interface TemplateVars {
   customerName: string;
   trackingCode: string;
   statusText?: string;
+  // Who the email is for. "customer" = the account holder / sender (the person
+  // shipping). "receiver" = the person the parcel is being delivered to, who
+  // gets different wording.
+  audience?: "customer" | "receiver";
+  senderName?: string | null;
 }
 
 // ---- Logo loading (mirrors documents/templates.ts exactly) ----------------
@@ -167,6 +172,93 @@ function shell(
   </body></html>`;
 }
 
+function renderReceiverEmail(
+  template: CustomerEmailTemplate,
+  vars: TemplateVars,
+  attachments: EmailAttachment[],
+): { subject: string; html: string; attachments: EmailAttachment[] } {
+  const name = esc(vars.customerName || "there");
+  const code = vars.trackingCode;
+  const from = vars.senderName?.trim()
+    ? `<strong style="color:${INK};">${esc(vars.senderName.trim())}</strong>`
+    : "a sender";
+  const codeB = `<strong style="color:${INK};">${esc(code)}</strong>`;
+  const hi = `<p style="margin:0 0 10px;">Hi ${name},</p>`;
+
+  switch (template) {
+    case "booking_received":
+      return {
+        subject: `A shipment has been booked for you (${code})`,
+        attachments,
+        html: shell(
+          "A shipment has been booked for you",
+          `${hi}<p style="margin:0 0 10px;">${from} has booked a shipment to be delivered to you. Our team is reviewing the details and will confirm it shortly. We'll email you again once it's confirmed.</p>
+           <p style="color:${MUTED_TEXT};margin:0;">Reference: ${codeB}</p>`,
+          code,
+          statusPill("Pending review"),
+        ),
+      };
+    case "order_confirmed":
+      return {
+        subject: `A shipment is on its way to you (${code})`,
+        attachments,
+        html: shell(
+          "A shipment is on its way to you",
+          `${hi}<p style="margin:0;">A shipment from ${from} has been confirmed and is now on its way to you. You can follow its progress anytime using the button below.</p>`,
+          code,
+          statusPill("Confirmed"),
+        ),
+      };
+    case "out_for_delivery":
+      return {
+        subject: `Your shipment is out for delivery today (${code})`,
+        attachments,
+        html: shell(
+          "Your shipment arrives today",
+          `${hi}<p style="margin:0 0 10px;">The shipment ${codeB} from ${from} is out for delivery to you today${vars.statusText ? `: <em>${esc(vars.statusText)}</em>` : "."}</p>
+           <p style="margin:0;">Please keep your phone nearby and be available to receive it.</p>`,
+          code,
+          statusPill("Out for delivery", "ink"),
+        ),
+      };
+    case "delivered":
+      return {
+        subject: `Your shipment has been delivered (${code})`,
+        attachments,
+        html: shell(
+          "Your shipment has been delivered",
+          `${hi}<p style="margin:0;">The shipment ${codeB} from ${from} has been delivered to you. Thank you for choosing Prep Max Logistics!</p>`,
+          code,
+          statusPill("Delivered", "ink"),
+        ),
+      };
+    case "exception":
+      return {
+        subject: `Update on a shipment heading to you (${code})`,
+        attachments,
+        html: shell(
+          "Update on your incoming shipment",
+          `${hi}<p style="margin:0 0 10px;">There's been an update on the shipment ${codeB} from ${from}${vars.statusText ? `: <em>${esc(vars.statusText)}</em>` : "."}</p>
+           <p style="margin:0;">Please check the latest tracking for details. If you have questions, you can contact the sender or your nearest Prep Max branch.</p>`,
+          code,
+          statusPill("Attention needed"),
+        ),
+      };
+    case "cancelled":
+      return {
+        subject: `A shipment to you was cancelled (${code})`,
+        attachments,
+        html: shell(
+          "A shipment to you has been cancelled",
+          `${hi}<p style="margin:0;">The shipment ${codeB} from ${from} that was being sent to you has been cancelled. If you have questions, please contact the sender or your nearest Prep Max branch.</p>`,
+          code,
+          statusPill("Cancelled", "ink"),
+          false,
+        ),
+      };
+  }
+}
+
 export function renderCustomerEmail(
   template: CustomerEmailTemplate,
   vars: TemplateVars,
@@ -175,6 +267,8 @@ export function renderCustomerEmail(
   const code = vars.trackingCode;
   const logo = getLogoAttachment();
   const attachments = logo ? [logo] : [];
+
+  if (vars.audience === "receiver") return renderReceiverEmail(template, vars, attachments);
 
   switch (template) {
     case "booking_received":

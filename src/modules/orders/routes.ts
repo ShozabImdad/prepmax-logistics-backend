@@ -38,6 +38,13 @@ import {
   getSyncAllJob,
   startSyncAllJob,
 } from "./sync-all-jobs.js";
+import {
+  assertCanAccessShipmentType,
+  canAccessShipmentType,
+  effectiveOrderScope,
+} from "./order-scope.js";
+import type { StaffPrincipal } from "../auth/types.js";
+import type { Request } from "express";
 
 function handleOrderError(err: unknown, res: Response): void {
   if (err instanceof OrderError) {
@@ -45,6 +52,42 @@ function handleOrderError(err: unknown, res: Response): void {
     return;
   }
   throw err;
+}
+
+/** 404 if missing; 403 if staff order_scope blocks this shipment type. */
+async function loadStaffOrderOrDeny(req: Request, res: Response, publicId: string) {
+  const staff = req.auth!;
+  if (!isStaff(staff)) {
+    res.status(403).json({ error: "Staff only" });
+    return null;
+  }
+  const order = await getOrderDetail(req.db!, publicId, { forCustomer: false });
+  if (!order) {
+    res.status(404).json({ error: "Order not found" });
+    return null;
+  }
+  if (!canAccessShipmentType(staff, order.shipmentType as string | null)) {
+    res.status(403).json({
+      error: `Your account is limited to ${effectiveOrderScope(staff)} orders`,
+    });
+    return null;
+  }
+  return { staff, order };
+}
+
+function denyCreateOutsideScope(
+  staff: StaffPrincipal,
+  shipmentType: string | null | undefined,
+  res: Response,
+): boolean {
+  try {
+    assertCanAccessShipmentType(staff, shipmentType);
+    return false;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "Forbidden";
+    res.status(403).json({ error: msg });
+    return true;
+  }
 }
 
 // req.params values are typed as possibly-undefined under noUncheckedIndexedAccess.
@@ -69,6 +112,7 @@ orderRouter.post(
     }
     const staff = req.auth!;
     if (!isStaff(staff)) return res.status(403).json({ error: "Staff only" });
+    if (denyCreateOutsideScope(staff, parsed.data.shipmentType ?? null, res)) return;
     const creator: Creator = {
       kind: "staff", role: staff.role, userId: staff.userId, branchId: staff.branchId,
     };
@@ -100,8 +144,11 @@ orderRouter.get(
     const excludeCancelled = req.query.excludeCancelled === "1" || req.query.excludeCancelled === "true";
     const limitRaw = typeof req.query.limit === "string" ? Number(req.query.limit) : undefined;
     const limit = Number.isFinite(limitRaw) ? limitRaw : undefined;
+    const staff = req.auth!;
+    if (!isStaff(staff)) return res.status(403).json({ error: "Staff only" });
     const orders = await listOrders(req.db!, {
       status, createdVia, search, customerPublicId, carrier, shipmentType, fromDate, toDate, excludeCancelled, limit,
+      scopeStaff: staff,
     });
     return res.json({ orders });
   }),
@@ -122,9 +169,9 @@ orderRouter.get(
   requireStaff,
   requirePermission("orders.view"),
   asyncHandler(async (req, res) => {
-    const order = await getOrderDetail(req.db!, param(req.params.publicId), { forCustomer: false });
-    if (!order) return res.status(404).json({ error: "Order not found" });
-    return res.json({ order });
+    const loaded = await loadStaffOrderOrDeny(req, res, param(req.params.publicId));
+    if (!loaded) return;
+    return res.json({ order: loaded.order });
   }),
 );
 
@@ -134,10 +181,11 @@ orderRouter.post(
   requireStaff,
   requirePermission("orders.approve"),
   asyncHandler(async (req, res) => {
-    const staff = req.auth!;
-    if (!isStaff(staff)) return res.status(403).json({ error: "Staff only" });
+    const publicId = param(req.params.publicId);
+    const loaded = await loadStaffOrderOrDeny(req, res, publicId);
+    if (!loaded) return;
     try {
-      const { orderId, branchId } = await approveOrder(req.db!, param(req.params.publicId), staff.userId);
+      const { orderId, branchId } = await approveOrder(req.db!, publicId, loaded.staff.userId);
       emitEvent({ kind: "order_approved", orderId, branchId });
       return res.json({ ok: true, orderStatus: "awaiting_carrier" });
     } catch (err) {
@@ -152,8 +200,10 @@ orderRouter.post(
   requireStaff,
   requirePermission("orders.cancel"),
   asyncHandler(async (req, res) => {
-   try {
-      const { orderId, branchId } = await cancelOrder(req.db!, param(req.params.publicId));
+    const publicId = param(req.params.publicId);
+    if (!(await loadStaffOrderOrDeny(req, res, publicId))) return;
+    try {
+      const { orderId, branchId } = await cancelOrder(req.db!, publicId);
       emitEvent({ kind: "order_cancelled", orderId, branchId });
       return res.json({ ok: true, orderStatus: "cancelled" });
     } catch (err) {
@@ -168,8 +218,10 @@ orderRouter.delete(
   requireStaff,
   requirePermission("orders.delete"),
   asyncHandler(async (req, res) => {
+    const publicId = param(req.params.publicId);
+    if (!(await loadStaffOrderOrDeny(req, res, publicId))) return;
     try {
-      await deleteOrder(req.db!, param(req.params.publicId));
+      await deleteOrder(req.db!, publicId);
       return res.json({ ok: true });
     } catch (err) {
       return handleOrderError(err, res);
@@ -186,8 +238,10 @@ orderRouter.post(
   asyncHandler(async (req, res) => {
     const parsed = attachLegsBody.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "legs[] (1-2) required" });
+    const publicId = param(req.params.publicId);
+    if (!(await loadStaffOrderOrDeny(req, res, publicId))) return;
     try {
-      const result = await attachLegs(req.db!, param(req.params.publicId), parsed.data.legs);
+      const result = await attachLegs(req.db!, publicId, parsed.data.legs);
       // When the first leg activates the order, notify the customer it's now trackable.
       if (result.justActivated) {
         emitEvent({ kind: "order_activated", orderId: result.orderId, branchId: result.branchId });
@@ -213,8 +267,10 @@ orderRouter.patch(
     if (!parsed.success) return res.status(400).json({ error: "carrier and/or trackingNumber required" });
     const seq = Number(param(req.params.sequence));
     if (!Number.isInteger(seq) || seq < 1) return res.status(400).json({ error: "Invalid leg sequence" });
+    const publicId = param(req.params.publicId);
+    if (!(await loadStaffOrderOrDeny(req, res, publicId))) return;
     try {
-      const result = await editLeg(req.db!, param(req.params.publicId), seq, parsed.data);
+      const result = await editLeg(req.db!, publicId, seq, parsed.data);
       return res.json({ ok: true, eventsCleared: result.cleared });
     } catch (err) {
       return handleOrderError(err, res);
@@ -233,6 +289,7 @@ orderRouter.delete(
   asyncHandler(async (req, res) => {
     const seq = Number(param(req.params.sequence));
     if (!Number.isInteger(seq) || seq < 1) return res.status(400).json({ error: "Invalid leg sequence" });
+    // SA bypasses order_scope; still fine to call through.
     try {
       const result = await deleteLeg(req.db!, param(req.params.publicId), seq);
       return res.json({
@@ -256,8 +313,18 @@ orderRouter.patch(
     if (!parsed.success) {
       return res.status(400).json({ error: "Invalid edit", details: parsed.error.flatten() });
     }
+    const publicId = param(req.params.publicId);
+    const loaded = await loadStaffOrderOrDeny(req, res, publicId);
+    if (!loaded) return;
+    // Changing shipment type must stay within this staff member's scope.
+    if (
+      parsed.data.shipmentType !== undefined &&
+      denyCreateOutsideScope(loaded.staff, parsed.data.shipmentType || null, res)
+    ) {
+      return;
+    }
     try {
-      await editOrder(req.db!, param(req.params.publicId), parsed.data);
+      await editOrder(req.db!, publicId, parsed.data);
       return res.json({ ok: true });
     } catch (err) {
       return handleOrderError(err, res);
@@ -284,8 +351,8 @@ orderRouter.post(
       });
     }
 
-    // Snapshot under this staff member's RLS — worker uses syncOrder's own DB txs.
-    const orders = await listSyncableOrders(req.db!);
+    // Snapshot under this staff member's RLS + order_scope — worker uses syncOrder's own DB txs.
+    const orders = await listSyncableOrders(req.db!, staff);
     const job = startSyncAllJob(staff.userId, orders);
     return res.status(202).json({
       jobId: job.id,
@@ -319,8 +386,10 @@ orderRouter.post(
   requireStaff,
   requirePermission("tracking.view"),
   asyncHandler(async (req, res) => {
-    // Verify the order is visible to this staff (branch RLS) before syncing.
-    const id = await resolveOrderId(req.db!, param(req.params.publicId));
+    // Verify the order is visible to this staff (branch RLS + order_scope) before syncing.
+    const publicId = param(req.params.publicId);
+    if (!(await loadStaffOrderOrDeny(req, res, publicId))) return;
+    const id = await resolveOrderId(req.db!, publicId);
     if (!id) return res.status(404).json({ error: "Order not found" });
     const result = await syncOrder(id);
     return res.json({ result });

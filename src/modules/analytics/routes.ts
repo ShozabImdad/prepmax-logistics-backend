@@ -7,6 +7,7 @@ import { Router } from "express";
 import { asyncHandler } from "../../lib/http.js";
 import { requireStaff } from "../../middleware/auth.js";
 import { isStaff } from "../auth/types.js";
+import { orderScopeSqlPredicate } from "../orders/order-scope.js";
 
 export const analyticsRouter: Router = Router();
 
@@ -25,6 +26,9 @@ analyticsRouter.get(
     const canSeeFinancials = actor.permissions.has("finance.manage");
 
     const days = Math.min(Math.max(Number(req.query.days ?? 30) || 30, 7), 365);
+    const scopePred = orderScopeSqlPredicate(actor, "orders");
+    const scopeWhere = scopePred ? `WHERE ${scopePred}` : "";
+    const scopeAnd = scopePred ? `AND ${scopePred}` : "";
 
     const data = await req.db!(async (sql) => {
       if (!canSeeOrders && !canSeeFinancials) {
@@ -46,7 +50,8 @@ analyticsRouter.get(
            count(*) FILTER (WHERE current_status = 'exception')::int AS exceptions,
            COALESCE(sum(price), 0) AS revenue,
            COALESCE(sum(GREATEST(COALESCE(price,0) - COALESCE(amount_paid,0), 0)), 0) AS unpaid_amount
-         FROM orders`,
+         FROM orders
+         ${scopeWhere}`,
       );
 
       // orders + revenue per day (last N days) — needed if either chart is visible.
@@ -57,6 +62,7 @@ analyticsRouter.get(
                     COALESCE(sum(price), 0) AS revenue
                FROM orders
               WHERE created_at >= now() - ($1 || ' days')::interval
+                ${scopeAnd}
               GROUP BY created_at::date
               ORDER BY created_at::date`,
             [days],
@@ -67,14 +73,14 @@ analyticsRouter.get(
       // canSeeOrders callers.
       const statusBreakdown = canSeeOrders
         ? await sql.query<{ status: string; count: number }>(
-            `SELECT order_status AS status, count(*)::int AS count FROM orders GROUP BY order_status`,
+            `SELECT order_status AS status, count(*)::int AS count FROM orders ${scopeWhere} GROUP BY order_status`,
           )
         : { rows: [] };
 
       const topDestinations = canSeeOrders
         ? await sql.query<{ destination: string; count: number }>(
             `SELECT COALESCE(NULLIF(receiver_country, ''), 'Unknown') AS destination, count(*)::int AS count
-               FROM orders GROUP BY receiver_country ORDER BY count DESC LIMIT 8`,
+               FROM orders ${scopeWhere} GROUP BY receiver_country ORDER BY count DESC LIMIT 8`,
           )
         : { rows: [] };
 
@@ -82,6 +88,8 @@ analyticsRouter.get(
         ? await sql.query<{ carrier: string; count: number }>(
             `SELECT sl.carrier, count(DISTINCT sl.order_id)::int AS count
                FROM shipment_legs sl
+               JOIN orders ON orders.id = sl.order_id
+              ${scopeWhere}
               GROUP BY sl.carrier ORDER BY count DESC`,
           )
         : { rows: [] };

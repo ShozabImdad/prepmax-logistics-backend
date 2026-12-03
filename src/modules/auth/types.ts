@@ -3,6 +3,9 @@
 
 export type StaffRole = "super_admin" | "branch_manager";
 
+/** Which shipment types this staff may work with. SA ignores at runtime (always both). */
+export type OrderScope = "domestic" | "international" | "both";
+
 export interface StaffPrincipal {
   kind: "user";
   userId: string;
@@ -13,6 +16,8 @@ export interface StaffPrincipal {
   fullName: string;
   permissions: Set<string>;   // effective permission keys (super_admin = all)
   roleNames: string[];        // names of RBAC roles assigned via user_roles (e.g. ["Dispatcher"])
+  /** domestic | international | both — order shipment-type access. */
+  orderScope: OrderScope;
 }
 
 export interface CustomerPrincipal {
