@@ -96,6 +96,7 @@ interface OrderInfo {
   customerName: string | null;
   customerEmail: string | null;
   senderName: string | null;
+  senderCompany: string | null;
   senderEmail: string | null;
   receiverName: string | null;
   receiverEmail: string | null;
@@ -104,7 +105,7 @@ interface OrderInfo {
 async function loadOrderInfo(sql: Sql, orderId: string): Promise<OrderInfo | null> {
   const { rows } = await sql.query(
     `SELECT o.tracking_code, o.customer_id, c.full_name AS customer_name, c.email AS customer_email,
-            o.sender_name, o.sender_email, o.receiver_name, o.receiver_email
+            o.sender_name, o.sender_company, o.sender_email, o.receiver_name, o.receiver_email
        FROM orders o LEFT JOIN customers c ON c.id = o.customer_id
       WHERE o.id = $1`,
     [orderId],
@@ -117,6 +118,7 @@ async function loadOrderInfo(sql: Sql, orderId: string): Promise<OrderInfo | nul
     customerName: r.customer_name,
     customerEmail: r.customer_email,
     senderName: r.sender_name,
+    senderCompany: r.sender_company,
     senderEmail: r.sender_email,
     receiverName: r.receiver_name,
     receiverEmail: r.receiver_email,
@@ -166,6 +168,7 @@ async function emailCustomer(
         statusText,
         audience: rcpt.audience,
         senderName: info.senderName,
+        senderCompany: info.senderCompany,
       });
       const result = await sendEmail({ to: rcpt.email, subject, html, attachments });
       await withBranch(branchId, (sql) =>

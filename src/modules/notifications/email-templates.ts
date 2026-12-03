@@ -42,6 +42,7 @@ interface TemplateVars {
   // gets different wording.
   audience?: "customer" | "receiver";
   senderName?: string | null;
+  senderCompany?: string | null;
 }
 
 // ---- Logo loading (mirrors documents/templates.ts exactly) ----------------
@@ -179,9 +180,12 @@ function renderReceiverEmail(
 ): { subject: string; html: string; attachments: EmailAttachment[] } {
   const name = esc(vars.customerName || "there");
   const code = vars.trackingCode;
-  const from = vars.senderName?.trim()
-    ? `<strong style="color:${INK};">${esc(vars.senderName.trim())}</strong>`
-    : "a sender";
+  // Prefer sender person name, then company. Never fall back to the broken
+  // "a sender" wording — that showed up in emails when sender_name was blank.
+  const fromLabel = vars.senderName?.trim() || vars.senderCompany?.trim() || "";
+  const from = fromLabel
+    ? `<strong style="color:${INK};">${esc(fromLabel)}</strong>`
+    : "your shipper";
   const codeB = `<strong style="color:${INK};">${esc(code)}</strong>`;
   const hi = `<p style="margin:0 0 10px;">Hi ${name},</p>`;
 
