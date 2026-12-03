@@ -50,6 +50,10 @@ const orderCore = {
   originCountry: z.string().optional(),
   destinationCountry: z.string().optional(),
 
+  // Domestic (within Pakistan) vs international shipment. Drives which carriers
+  // the admin may attach and lets the orders list be filtered by kind.
+  shipmentType: z.enum(["domestic", "international"]).optional(),
+
   serviceType: z.string().optional(),
   serviceLevel: z.enum(["Standard", "Express", "Economy", "Freight"]).optional(),
   contentsNature: z.enum(["documents", "merchandise"]).optional(),
@@ -82,6 +86,7 @@ export const editOrderSchema = z.object({
   receiver: z.object(contact).optional(),
   originCountry: z.string().optional(),
   destinationCountry: z.string().optional(),
+  shipmentType: z.enum(["domestic", "international"]).optional(),
   serviceType: z.string().optional(),
   serviceLevel: z.enum(["Standard", "Express", "Economy", "Freight"]).optional(),
   contentsNature: z.enum(["documents", "merchandise"]).optional(),

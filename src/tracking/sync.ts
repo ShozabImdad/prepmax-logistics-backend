@@ -44,6 +44,11 @@ const CARRIER_DISPLAY: Record<string, string> = {
   fedex: "FedEx",
   pakpost: "Pakistan Post",
   emx: "EMX",
+  mnp: "M&P",
+  tcs: "TCS",
+  sonic: "Sonic",
+  leopards: "Leopards",
+  fmx: "FMX",
 };
 
 function carrierDisplay(carrier: string): string {

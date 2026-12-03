@@ -1,18 +1,27 @@
 // Carrier-brand redaction for the PUBLIC tracking view.
 //
 // Prep Max re-brands third-party carriers (DPD, DHL, UPS, FedEx, APX/SmartCargo,
-// SkyNet, ...) under its own name. Customers must never see which real carrier
-// is behind a shipment, so before any event location/description is returned by
-// the public tracking endpoint we strip carrier brand names out.
+// SkyNet, and the Pakistan domestic carriers M&P, TCS, Sonic/Trax, Leopards,
+// FMX, Pakistan Post, plus EMX) under its own name. Customers must never see
+// which real carrier is behind a shipment, so before any event
+// location/description is returned by the public tracking endpoint we strip
+// carrier brand names out. The customer only ever sees that Prep Max is
+// handling their shipment.
 //
 // The carriers' own APIs put their brand into the `eventLocation` field (e.g.
 // DPD returns "DPD" as the location) and occasionally into free-text
 // descriptions ("your DPD driver ..."). We handle both.
+//
+// IMPORTANT: every carrier that has an adapter in src/tracking/adapters MUST
+// have its brand terms (and internal registry key) listed here. When a new
+// carrier adapter is added, add its brand names to this list too, or the brand
+// can leak into the customer-facing event text.
 
 // All brand names + internal registry keys/aliases we might encounter, matched
 // case-insensitively as whole words. Longer/multi-word names first so they are
 // replaced before their shorter substrings.
 const CARRIER_TERMS = [
+  // International carriers.
   "smartcargo-apx",
   "smart cargo",
   "smartcargo",
@@ -25,6 +34,31 @@ const CARRIER_TERMS = [
   "dhl",
   "ups",
   "apx",
+  "emirates post",
+  "emx",
+  // Pakistan domestic carriers (registry keys + brand variants).
+  "mulphi logistics",
+  "mulphilog",
+  "mulphi",
+  "m & p",
+  "m and p",
+  "m&p",
+  "mandp",
+  "mnp",
+  "trax logistics",
+  "traxlogistics",
+  "trax",
+  "sonic",
+  "leopards courier",
+  "leopards",
+  "leopard",
+  "tcs express",
+  "tcs",
+  "fmx",
+  // Pakistan Post brand variants (registry key `pakpost`).
+  "pakistan post",
+  "pak post",
+  "pakpost",
 ];
 
 // A whole-word matcher for one term. \b doesn't play well with the hyphen in

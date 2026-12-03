@@ -142,7 +142,8 @@ export async function createOrder(
           service_type, service_level, contents_nature, duties,
           price, price_currency, payment_status, amount_paid,
           declared_total, declared_currency,
-          handling_flags, notes, created_by
+          handling_flags, notes, created_by,
+          shipment_type
        ) VALUES (
           $1,$2,$3,$4,$5,$6,$7,
           $8,$9,$10,$11,$12,$13,
@@ -153,7 +154,8 @@ export async function createOrder(
           $33,$34,$35,$36,
           $37,$38,$39,$40,
           $41,$42,
-          $43,$44,$45
+          $43,$44,$45,
+          $46
        ) RETURNING id, public_id, tracking_code`,
       [
         publicId(), trackingCode(), awbNumber(), branchId, customerId,
@@ -167,6 +169,7 @@ export async function createOrder(
         input.price ?? null, input.priceCurrency, input.paymentStatus ?? "unpaid", input.amountPaid ?? 0,
         declaredTotal || null, input.declaredCurrency,
         input.handlingFlags, input.notes ?? null, createdBy,
+        input.shipmentType ?? null,
       ],
     );
     const order = rows[0]!;

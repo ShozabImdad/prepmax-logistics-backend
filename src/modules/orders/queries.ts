@@ -173,6 +173,7 @@ export async function editOrder(
     }
     if (input.originCountry !== undefined) push("origin_country", input.originCountry || null);
     if (input.destinationCountry !== undefined) push("destination_country", input.destinationCountry || null);
+    if (input.shipmentType !== undefined) push("shipment_type", input.shipmentType || null);
     if (input.serviceType !== undefined) push("service_type", input.serviceType || null);
     if (input.serviceLevel !== undefined) push("service_level", input.serviceLevel || null);
     if (input.contentsNature !== undefined) push("contents_nature", input.contentsNature || null);
@@ -382,6 +383,7 @@ export interface OrderListRow {
   currentStatus: string | null;
   receiverCity: string | null;
   receiverCountry: string | null;
+  shipmentType: string | null;  // "domestic" | "international" | null (unspecified)
   createdVia: string;           // "customer" | "staff" — flags booking requests
   customerId: string | null;    // customer's public_id, when the order belongs to a customer
   customerName: string | null;  // customer's full name, when the order belongs to a customer
@@ -407,6 +409,8 @@ export async function listOrders(
     createdVia?: string;
     search?: string;
     carrier?: string;
+    /** 'domestic' | 'international' | 'unspecified' — filter by shipment kind. */
+    shipmentType?: string;
     fromDate?: string;
     toDate?: string;
     excludeCancelled?: boolean;
@@ -479,6 +483,16 @@ export async function listOrders(
            AND sl.carrier = ${p}
       )`);
     }
+    // Domestic / international filter. 'unspecified' matches legacy orders that
+    // predate this field (shipment_type IS NULL). The two real values filter on
+    // an exact match.
+    const shipmentType = opts.shipmentType?.trim();
+    if (shipmentType === "unspecified") {
+      conds.push(`orders.shipment_type IS NULL`);
+    } else if (shipmentType === "domestic" || shipmentType === "international") {
+      params.push(shipmentType);
+      conds.push(`orders.shipment_type = $${params.length}`);
+    }
     const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
     params.push(Math.min(opts.limit ?? 50, 500));
     const limitIdx = params.length;
@@ -488,6 +502,7 @@ export async function listOrders(
     const { rows } = await sql.query(
       `SELECT orders.public_id, orders.tracking_code, orders.order_status, orders.current_status,
               orders.receiver_city, orders.receiver_country, orders.created_via, orders.created_at,
+              orders.shipment_type,
               orders.price, orders.price_currency, orders.payment_status,
               customers.public_id AS customer_public_id, customers.full_name AS customer_name,
               (
@@ -531,6 +546,7 @@ export async function listOrders(
         currentStatus: (r.current_status as string | null) ?? null,
         receiverCity: (r.receiver_city as string | null) ?? null,
         receiverCountry: (r.receiver_country as string | null) ?? null,
+        shipmentType: (r.shipment_type as string | null) ?? null,
         createdVia: r.created_via as string,
         customerId: (r.customer_public_id as string | null) ?? null,
         customerName: (r.customer_name as string | null) ?? null,
@@ -667,6 +683,7 @@ export async function getOrderDetail(
       },
       originCountry: order.origin_country,
       destinationCountry: order.destination_country,
+      shipmentType: order.shipment_type ?? null,
       serviceType: order.service_type,
       serviceLevel: order.service_level,
       estimatedDeliveryMin: order.estimated_delivery_min,
