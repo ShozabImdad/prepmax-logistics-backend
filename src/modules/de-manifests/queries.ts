@@ -367,10 +367,14 @@ export async function scanShipment(
     const deManifestId = dmRows[0].id;
     const branchId = dmRows[0].branch_id;
 
-    const { rows: orderRows } = await sql.query<{ id: string }>(
-      "SELECT id FROM orders WHERE tracking_code = $1",
+    const { rows: orderRows } = await sql.query<{ id: string; shipment_type: string }>(
+      "SELECT id, shipment_type FROM orders WHERE tracking_code = $1",
       [input.trackingCode],
     );
+    // De-manifests are international-only.
+    if (orderRows[0] && orderRows[0].shipment_type !== "international") {
+      throw new DeManifestError(409, `${input.trackingCode} is a domestic order; only international orders can be de-manifested`);
+    }
     const orderId = orderRows[0]?.id ?? null;
     const condition = input.condition ?? (orderId ? "good" : null);
 

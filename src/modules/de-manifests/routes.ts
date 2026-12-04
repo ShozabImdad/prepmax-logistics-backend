@@ -13,7 +13,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { asyncHandler } from "../../lib/http.js";
-import { requireStaff, requirePermission } from "../../middleware/auth.js";
+import { requireStaff, requirePermission, requireInternationalScope } from "../../middleware/auth.js";
 import { isStaff } from "../auth/types.js";
 import {
   createDeManifestSchema, updateDeManifestSchema, scanShipmentSchema,
@@ -27,6 +27,8 @@ import {
 import { deManifestPdf, deManifestShipmentsCsv, deManifestShipmentsExcel } from "./print.js";
 
 export const deManifestRouter: Router = Router(); // staff: /api/de-manifests
+// Every staff manifest endpoint is international-scope only (domestic staff: 403).
+deManifestRouter.use(requireStaff, requireInternationalScope);
 
 function handleDeManifestError(err: unknown, res: Response): void {
   if (err instanceof DeManifestError) {

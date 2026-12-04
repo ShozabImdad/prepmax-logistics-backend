@@ -413,6 +413,11 @@ portalOrderRouter.post(
     const bookingInput = {
       ...parsed.data,
       price: undefined,
+      isInsured: undefined,
+      basePrice: undefined,
+      packingCharges: undefined,
+      insuranceAmount: undefined,
+      discountPercent: undefined,
       paymentStatus: undefined,
       amountPaid: undefined,
     };
@@ -457,6 +462,11 @@ portalOrderRouter.patch(
     const editInput = {
       ...parsed.data,
       price: undefined,
+      isInsured: undefined,
+      basePrice: undefined,
+      packingCharges: undefined,
+      insuranceAmount: undefined,
+      discountPercent: undefined,
       priceCurrency: undefined,
       paymentStatus: undefined,
       amountPaid: undefined,

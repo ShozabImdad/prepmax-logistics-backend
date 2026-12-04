@@ -15,7 +15,7 @@ import { manifestPdf, manifestShipmentsCsv, manifestShipmentsExcel } from "./pri
 
 import { Router, type Request, type Response } from "express";
 import { asyncHandler } from "../../lib/http.js";
-import { requireStaff, requirePermission } from "../../middleware/auth.js";
+import { requireStaff, requirePermission, requireInternationalScope } from "../../middleware/auth.js";
 import { isStaff } from "../auth/types.js";
 
 import {
@@ -29,6 +29,8 @@ import {
 } from "./queries.js";
 import { createCustomerNotification } from "../notifications/service.js";
 export const manifestRouter: Router = Router(); // staff: /api/manifests
+// Every staff manifest endpoint is international-scope only (domestic staff: 403).
+manifestRouter.use(requireStaff, requireInternationalScope);
 
 function handleManifestError(err: unknown, res: Response): void {
   if (err instanceof ManifestError) {

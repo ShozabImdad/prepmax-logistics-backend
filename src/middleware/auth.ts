@@ -14,6 +14,7 @@ import type { Request, Response, NextFunction } from "express";
 import { withBranchContext, withSuperAdminAllBranches, type Sql } from "../db/pool.js";
 import { resolvePrincipal, SESSION_COOKIE } from "../modules/auth/index.js";
 import { isStaff, isCustomer, type Principal } from "../modules/auth/types.js";
+import { canUseManifests } from "../modules/orders/order-scope.js";
 
 // Build the req.db helper bound to a principal's context.
 function makeDbForPrincipal(p: Principal): <T>(fn: (sql: Sql) => Promise<T>) => Promise<T> {
@@ -77,6 +78,22 @@ export function requireSuperAdmin(req: Request, res: Response, next: NextFunctio
 export function requireCustomer(req: Request, res: Response, next: NextFunction): void {
   if (!isCustomer(req.auth)) {
     res.status(403).json({ error: "Customer access required" });
+    return;
+  }
+  next();
+}
+
+/**
+ * Manifests and de-manifests are international-only. Staff whose order scope is
+ * "domestic" get no access at all; "international" and "both" (and super-admin) pass.
+ */
+export function requireInternationalScope(req: Request, res: Response, next: NextFunction): void {
+  if (!isStaff(req.auth)) {
+    res.status(403).json({ error: "Staff access required" });
+    return;
+  }
+  if (!canUseManifests(req.auth)) {
+    res.status(403).json({ error: "Manifests are only available to staff with international or both order scope" });
     return;
   }
   next();

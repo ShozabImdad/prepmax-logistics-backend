@@ -135,6 +135,35 @@ function insuranceNotice(d: DocData): string {
 // "documents" prints exactly as before (unchanged); any non-documents value
 // (currently just "merchandise") prints as "Non-Docs/Parcel" instead of the
 // raw internal value.
+/**
+ * DOMESTIC ONLY: itemised charges table (base, packaging, insurance, discount,
+ * total). Returns "" for international orders so their documents are unchanged.
+ */
+function domesticPricingBlock(d: DocData): string {
+  if (d.shipmentType !== "domestic") return "";
+  const cur = esc(d.priceCurrency || "PKR");
+  const base = d.basePrice ?? 0;
+  const packing = d.packingCharges;
+  const insurance = d.isInsured ? d.insuranceAmount : 0;
+  const subtotal = base + packing + insurance;
+  const discountAmt = Math.round((subtotal * d.discountPercent / 100 + Number.EPSILON) * 100) / 100;
+  const total = d.price != null ? Number(d.price) : Math.round((subtotal - discountAmt + Number.EPSILON) * 100) / 100;
+  const m = (n: number) => n.toFixed(2);
+  const row = (label: string, val: string, cls = "") =>
+    `<tr class="${cls}"><td>${label}</td><td class="num">${val}</td></tr>`;
+  return `<table class="cargo price-table" style="margin-top:10px;">
+    <thead><tr><th>Charges</th><th class="num" style="width:30%">Amount (${cur})</th></tr></thead>
+    <tbody>
+      ${row("Shipping charges", m(base))}
+      ${row("Packaging charges", m(packing))}
+      ${d.isInsured ? row("Insurance amount", m(insurance)) : ""}
+      ${row("Subtotal", m(subtotal), "totrow")}
+      ${d.discountPercent > 0 ? row(`Discount (${d.discountPercent}%)`, "- " + m(discountAmt)) : ""}
+      ${row("Total payable", m(total), "totrow")}
+    </tbody>
+  </table>`;
+}
+
 function contentsLabel(nature: string | null | undefined): string {
   if (!nature) return "—";
   return nature === "documents" ? nature : "Non-Docs/Parcel";
@@ -323,9 +352,11 @@ export function awbHtml(d: DocData, barcode: string): string {
         </tbody>
     </table>
 
-      <div class="r bb">
+      ${d.shipmentType === "domestic"
+        ? `<div class="bb" style="padding:4px 6px;">${domesticPricingBlock(d)}</div>`
+        : `<div class="r bb">
         <div class="kv" style="padding:4px 6px;"><b>Shipping Price:</b> ${priceLine}</div>
-      </div>
+      </div>`}
 
       <div class="bb" style="border-top:1px solid #000;">
         <div style="text-align:center; font-weight:800; text-decoration:underline; padding:5px;">TO WHOM IT MAY CONCERN</div>
@@ -406,7 +437,7 @@ export function receiptHtml(d: DocData, barcode: string): string {
         <div class="k">Service type</div><div>${esc(d.serviceType ?? "—")}</div>
         <div class="k">Contents</div><div>${esc(contentsLabel(d.contentsNature))}</div>
         <div class="k">Declared value</div><div>${esc(declared)}</div>
-        <div class="k">Shipping price</div><div>${esc(priceLine)}</div>
+        ${d.shipmentType === "domestic" ? "" : `<div class="k">Shipping price</div><div>${esc(priceLine)}</div>`}
         <div class="k">Pieces</div><div>${d.pieceCount}</div>
         <div class="k">Total chargeable weight</div><div><strong>${d.totalChargeableKg.toFixed(2)} kg</strong></div>
       </div>
@@ -425,6 +456,8 @@ export function receiptHtml(d: DocData, barcode: string): string {
           <td class="num">${d.totalChargeableKg.toFixed(2)}</td></tr>
       </tbody>
     </table>
+
+    ${domesticPricingBlock(d)}
 
     <div style="margin-top:12px; padding:8px 10px; background:#f0f3f8; border-radius:4px;">
       Track your shipment anytime at Prep Max Logistics using tracking number <strong>${esc(d.trackingCode)}</strong>.

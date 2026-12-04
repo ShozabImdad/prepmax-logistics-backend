@@ -8,6 +8,7 @@
 import type { Sql } from "../../db/pool.js";
 import { publicId, trackingCode, awbNumber } from "../../lib/ids.js";
 import { computeBoxWeights } from "../../lib/weight.js";
+import { PAKISTAN, computeDomesticTotal, domesticContact } from "./domestic.js";
 import { assertCarrierMatchesType, getOrderShipmentType } from "./carrier-types.js";
 import type { CreateOrderInput, BoxInput, LegInput } from "./schema.js";
 
@@ -117,6 +118,29 @@ export async function createOrder(
     throw new OrderError(403, "Customers cannot attach carrier legs");
   }
 
+  // Domestic rules: Pakistan only, no company/email/NTN, no duties, and the
+  // price is built from base + packing + insurance - discount%.
+  let basePrice: number | null = null;
+  let packing = 0, insuranceAmount = 0, discountPercent = 0;
+  if (input.shipmentType === "domestic") {
+    packing = input.packingCharges ?? 0;
+    insuranceAmount = input.isInsured ? (input.insuranceAmount ?? 0) : 0;
+    discountPercent = input.discountPercent ?? 0;
+    const hasBreakdown = input.basePrice !== undefined || packing > 0 || insuranceAmount > 0 || discountPercent > 0;
+    basePrice = input.basePrice ?? (hasBreakdown ? 0 : null);
+    input = {
+      ...input,
+      sender: domesticContact(input.sender) as typeof input.sender,
+      receiver: domesticContact(input.receiver) as typeof input.receiver,
+      originCountry: PAKISTAN,
+      destinationCountry: PAKISTAN,
+      duties: undefined,
+      price: hasBreakdown
+        ? computeDomesticTotal({ base: basePrice ?? 0, packing, insurance: insuranceAmount, discountPercent })
+        : input.price,
+    };
+  }
+
   return run(async (sql) => {
     const { branchId, customerId, createdVia } = await resolveBranchAndCustomer(sql, creator, input);
     const divisor = await branchDivisor(sql, branchId);
@@ -149,7 +173,8 @@ export async function createOrder(
           price, price_currency, payment_status, amount_paid,
           declared_total, declared_currency,
           handling_flags, notes, created_by,
-          shipment_type, is_insured
+          shipment_type, is_insured,
+          packing_charges, discount_percent, insurance_amount, base_price
        ) VALUES (
           $1,$2,$3,$4,$5,$6,$7,
           $8,$9,$10,$11,$12,$13,
@@ -161,7 +186,8 @@ export async function createOrder(
           $37,$38,$39,$40,
           $41,$42,
           $43,$44,$45,
-          $46,$47
+          $46,$47,
+          $48,$49,$50,$51
        ) RETURNING id, public_id, tracking_code`,
       [
         publicId(), trackingCode(), awbNumber(), branchId, customerId,
@@ -175,7 +201,8 @@ export async function createOrder(
         input.price ?? null, input.priceCurrency, input.paymentStatus ?? "unpaid", input.amountPaid ?? 0,
         declaredTotal || null, input.declaredCurrency,
         input.handlingFlags, input.notes ?? null, createdBy,
-        input.shipmentType ?? null, input.isInsured === true,
+        input.shipmentType, input.isInsured === true,
+        packing, discountPercent, insuranceAmount, basePrice,
       ],
     );
     const order = rows[0]!;

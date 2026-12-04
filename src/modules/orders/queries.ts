@@ -1,6 +1,7 @@
 // Order read/mutation operations beyond creation: approve, attach legs, list,
 // detail. All run through the request's branch-context runner (RLS applied).
 
+import { PAKISTAN, computeDomesticTotal, domesticContact } from "./domestic.js";
 import type { Sql } from "../../db/pool.js";
 import type { StaffPrincipal } from "../auth/types.js";
 import { assertCarrierMatchesType, carrierAllowedForOrderType, getOrderShipmentType } from "./carrier-types.js";
@@ -138,6 +139,18 @@ export async function editOrder(
       }
     }
 
+    // Manifests are international-only: an order sitting on a live manifest
+    // (or any manifest) can't be switched to domestic.
+    if (input.shipmentType === "domestic") {
+      const { rows: onManifest } = await sql.query(
+        "SELECT 1 FROM manifest_shipments WHERE order_id = $1 LIMIT 1",
+        [order.id],
+      );
+      if (onManifest.length > 0) {
+        throw new OrderError(409, "This order is on a manifest, and manifests are international-only. Remove it from the manifest before making it domestic.");
+      }
+    }
+
     // Insurance is domestic-only. Work out the type the order will have after
     // this edit, reject "insured" on anything else, and clear the flag when the
     // order is being moved away from domestic.
@@ -154,6 +167,49 @@ export async function editOrder(
     const set: string[] = [];
     const vals: unknown[] = [];
     const push = (col: string, v: unknown) => { vals.push(v); set.push(`${col} = $${vals.length}`); };
+
+    // Domestic rules (Pakistan only, no company/email/NTN, no duties) and the
+    // price breakdown. International orders keep the breakdown zeroed.
+    const switchingType = input.shipmentType !== undefined && input.shipmentType !== (curType[0]?.shipment_type ?? null);
+    if (effectiveType === "domestic") {
+      input = {
+        ...input,
+        sender: input.sender || switchingType ? (domesticContact(input.sender ?? {}, switchingType) as typeof input.sender) : undefined,
+        receiver: input.receiver || switchingType ? (domesticContact(input.receiver ?? {}, switchingType) as typeof input.receiver) : undefined,
+        ...(input.originCountry !== undefined || switchingType ? { originCountry: PAKISTAN } : {}),
+        ...(input.destinationCountry !== undefined || switchingType ? { destinationCountry: PAKISTAN } : {}),
+        ...(switchingType ? { duties: "" as unknown as undefined } : {}),
+      };
+      const touchesPricing =
+        switchingType || input.basePrice !== undefined || input.packingCharges !== undefined ||
+        input.insuranceAmount !== undefined || input.discountPercent !== undefined || input.isInsured !== undefined;
+      if (touchesPricing) {
+        const { rows: cur } = await sql.query(
+          "SELECT base_price, packing_charges, insurance_amount, discount_percent, is_insured, price FROM orders WHERE id = $1",
+          [order.id],
+        );
+        const c = cur[0] ?? {};
+        const base = input.basePrice ?? (c.base_price != null ? Number(c.base_price) : null);
+        const packing = input.packingCharges ?? Number(c.packing_charges ?? 0);
+        const insured = input.isInsured ?? c.is_insured === true;
+        const insurance = insured ? (input.insuranceAmount ?? Number(c.insurance_amount ?? 0)) : 0;
+        const discount = input.discountPercent ?? Number(c.discount_percent ?? 0);
+        const hasBreakdown = base != null || packing > 0 || insurance > 0 || discount > 0;
+        push("base_price", base);
+        push("packing_charges", packing);
+        push("insurance_amount", insurance);
+        push("discount_percent", discount);
+        if (hasBreakdown) {
+          input = { ...input, price: computeDomesticTotal({ base: base ?? 0, packing, insurance, discountPercent: discount }) };
+        }
+      }
+    } else if (switchingType) {
+      // Moved to international: the domestic breakdown no longer applies.
+      push("base_price", null);
+      push("packing_charges", 0);
+      push("insurance_amount", 0);
+      push("discount_percent", 0);
+    }
 
     // Staff-only: attach / clear the customer account on this order.
     // Must belong to the same branch as the order. Customers editing their
@@ -203,7 +259,7 @@ export async function editOrder(
     }
     if (input.originCountry !== undefined) push("origin_country", input.originCountry || null);
     if (input.destinationCountry !== undefined) push("destination_country", input.destinationCountry || null);
-    if (input.shipmentType !== undefined) push("shipment_type", input.shipmentType || null);
+    if (input.shipmentType !== undefined) push("shipment_type", input.shipmentType);
     if (input.isInsured !== undefined) {
       push("is_insured", input.isInsured);
     } else if (input.shipmentType !== undefined && effectiveType !== "domestic") {
@@ -422,7 +478,7 @@ export interface OrderListRow {
   currentStatus: string | null;
   receiverCity: string | null;
   receiverCountry: string | null;
-  shipmentType: string | null;  // "domestic" | "international" | null (unspecified)
+  shipmentType: string;         // "domestic" | "international"
   createdVia: string;           // "customer" | "staff" — flags booking requests
   customerId: string | null;    // customer's public_id, when the order belongs to a customer
   customerName: string | null;  // customer's full name, when the order belongs to a customer
@@ -448,11 +504,11 @@ export async function listOrders(
     createdVia?: string;
     search?: string;
     carrier?: string;
-    /** 'domestic' | 'international' | 'unspecified' — filter by shipment kind. */
+    /** 'domestic' | 'international' — filter by shipment kind. */
     shipmentType?: string;
     /**
      * When set, further restrict to the staff member's order_scope
-     * (null shipment_type always included; SA / both = no extra filter).
+     * (SA / both = no extra filter).
      */
     scopeStaff?: StaffPrincipal;
     fromDate?: string;
@@ -527,13 +583,9 @@ export async function listOrders(
            AND sl.carrier = ${p}
       )`);
     }
-    // Domestic / international filter. 'unspecified' matches legacy orders that
-    // predate this field (shipment_type IS NULL). The two real values filter on
-    // an exact match.
+    // Domestic / international filter (exact match).
     const shipmentType = opts.shipmentType?.trim();
-    if (shipmentType === "unspecified") {
-      conds.push(`orders.shipment_type IS NULL`);
-    } else if (shipmentType === "domestic" || shipmentType === "international") {
+    if (shipmentType === "domestic" || shipmentType === "international") {
       params.push(shipmentType);
       conds.push(`orders.shipment_type = $${params.length}`);
     }
@@ -594,7 +646,7 @@ export async function listOrders(
         currentStatus: (r.current_status as string | null) ?? null,
         receiverCity: (r.receiver_city as string | null) ?? null,
         receiverCountry: (r.receiver_country as string | null) ?? null,
-        shipmentType: (r.shipment_type as string | null) ?? null,
+        shipmentType: r.shipment_type as string,
         createdVia: r.created_via as string,
         customerId: (r.customer_public_id as string | null) ?? null,
         customerName: (r.customer_name as string | null) ?? null,
@@ -731,7 +783,7 @@ export async function getOrderDetail(
       },
       originCountry: order.origin_country,
       destinationCountry: order.destination_country,
-      shipmentType: order.shipment_type ?? null,
+      shipmentType: order.shipment_type as string,
       isInsured: order.is_insured === true,
       serviceType: order.service_type,
       serviceLevel: order.service_level,
@@ -766,6 +818,10 @@ export async function getOrderDetail(
       base.customerName = order.customer_name ?? null;
       base.branchPublicId = order.branch_public_id ?? null;
       base.price = order.price != null ? Number(order.price) : null;
+      base.basePrice = order.base_price != null ? Number(order.base_price) : null;
+      base.packingCharges = Number(order.packing_charges ?? 0);
+      base.insuranceAmount = Number(order.insurance_amount ?? 0);
+      base.discountPercent = Number(order.discount_percent ?? 0);
       base.priceCurrency = order.price_currency;
       base.paymentStatus = order.payment_status;
       base.amountPaid = order.amount_paid != null ? Number(order.amount_paid) : null;

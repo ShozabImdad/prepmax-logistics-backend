@@ -52,11 +52,21 @@ const orderCore = {
 
   // Domestic (within Pakistan) vs international shipment. Drives which carriers
   // the admin may attach and lets the orders list be filtered by kind.
-  shipmentType: z.enum(["domestic", "international"]).optional(),
+  // Required: every order is either domestic or international.
+  shipmentType: z.enum(["domestic", "international"], {
+    required_error: "shipmentType is required (domestic or international)",
+  }),
 
   // Insurance flag. Only meaningful for domestic orders (rejected otherwise).
   // Drives the Urdu liability wording on the receipt / AWB / shipping label.
   isInsured: z.boolean().optional(),
+
+  // Domestic pricing breakdown (ignored for international). price is computed
+  // server-side: (basePrice + packingCharges + insuranceAmount) * (1 - discountPercent/100).
+  basePrice: z.number().nonnegative().optional(),
+  packingCharges: z.number().nonnegative().optional(),
+  insuranceAmount: z.number().nonnegative().optional(),
+  discountPercent: z.number().min(0).max(100).optional(),
 
   serviceType: z.string().optional(),
   serviceLevel: z.enum(["Standard", "Express", "Economy", "Freight"]).optional(),
@@ -92,6 +102,13 @@ export const editOrderSchema = z.object({
   destinationCountry: z.string().optional(),
   shipmentType: z.enum(["domestic", "international"]).optional(),
   isInsured: z.boolean().optional(),
+
+  // Domestic pricing breakdown (ignored for international). price is computed
+  // server-side: (basePrice + packingCharges + insuranceAmount) * (1 - discountPercent/100).
+  basePrice: z.number().nonnegative().optional(),
+  packingCharges: z.number().nonnegative().optional(),
+  insuranceAmount: z.number().nonnegative().optional(),
+  discountPercent: z.number().min(0).max(100).optional(),
   serviceType: z.string().optional(),
   serviceLevel: z.enum(["Standard", "Express", "Economy", "Freight"]).optional(),
   contentsNature: z.enum(["documents", "merchandise"]).optional(),

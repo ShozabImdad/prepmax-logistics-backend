@@ -38,6 +38,12 @@ export async function lookupDeliveryRange(
     "SELECT min_days, max_days FROM couriers WHERE category = $1 AND name = $2",
     [category, name],
   );
-  if (!rows[0]) return null;
+  if (!rows[0]) {
+    // Domestic options aren't in the courier catalog: "<Carrier> Express" is
+    // 2 days, "<Carrier> Standard" is 4-5 days.
+    if (/ Express$/.test(name)) return { minDays: 2, maxDays: 2 };
+    if (/ Standard$/.test(name)) return { minDays: 4, maxDays: 5 };
+    return null;
+  }
   return { minDays: rows[0].min_days, maxDays: rows[0].max_days };
 }

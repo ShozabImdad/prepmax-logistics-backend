@@ -325,12 +325,17 @@ export async function addShipments(
     const branchId = mRows[0].branch_id;
 
     for (const orderPublicId of orderPublicIds) {
-      const { rows: orderRows } = await sql.query<{ id: string; order_status: string }>(
-        "SELECT id, order_status FROM orders WHERE public_id = $1",
+      const { rows: orderRows } = await sql.query<{ id: string; order_status: string; shipment_type: string }>(
+        "SELECT id, order_status, shipment_type FROM orders WHERE public_id = $1",
         [orderPublicId],
       );
       if (!orderRows[0]) throw new ManifestError(404, `Order not found: ${orderPublicId}`);
       const orderId = orderRows[0]!.id;
+
+      // Manifests are international-only (enforced here, not just in search).
+      if (orderRows[0]!.shipment_type !== "international") {
+        throw new ManifestError(409, `Order ${orderPublicId} is domestic; only international orders can be added to a manifest`);
+      }
 
       // Only orders that are ready to ship (or already active) can go on a
       // manifest — mirrors the eligibility filter used by
@@ -474,6 +479,7 @@ export async function searchEligibleOrders(
           WHERE ms.order_id = o.id AND m.status <> 'dispatched'
        )`,
       `o.order_status IN ('awaiting_carrier', 'active')`,
+      `o.shipment_type = 'international'`,
     ];
     const params: unknown[] = [];
 
@@ -601,11 +607,14 @@ export async function addCustomerShipments(
     const manifestId = mRows[0].id;
 
     for (const orderPublicId of orderPublicIds) {
-      const { rows: orderRows } = await sql.query<{ id: string }>(
-        "SELECT id FROM orders WHERE public_id = $1 AND customer_id = $2",
+      const { rows: orderRows } = await sql.query<{ id: string; shipment_type: string }>(
+        "SELECT id, shipment_type FROM orders WHERE public_id = $1 AND customer_id = $2",
         [orderPublicId, customerId],
       );
       if (!orderRows[0]) throw new ManifestError(404, `Order not found: ${orderPublicId}`);
+      if (orderRows[0]!.shipment_type !== "international") {
+        throw new ManifestError(409, `Order ${orderPublicId} is domestic; only international orders can be added to a manifest`);
+      }
       const orderId = orderRows[0]!.id;
 
       // Cross-manifest duplicate check (G-Q2) — same rule as staff
@@ -678,6 +687,7 @@ export async function searchEligibleOrdersForCustomer(
           WHERE ms.order_id = o.id AND m.status <> 'dispatched'
        )`,
       `o.order_status IN ('awaiting_carrier', 'active')`,
+      `o.shipment_type = 'international'`,
     ];
     const params: unknown[] = [customerId];
 

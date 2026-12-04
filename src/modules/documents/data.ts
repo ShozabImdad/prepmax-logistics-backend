@@ -43,6 +43,11 @@ export interface DocData {
   handlingFlags: string[];
   price?: number | string | null;
 priceCurrency?: string | null;
+  /** Domestic-only price breakdown (null/0 on international orders). */
+  basePrice: number | null;
+  packingCharges: number;
+  insuranceAmount: number;
+  discountPercent: number;
   notes: string | null;
   boxes: DocBox[];
   totalGrossKg: number;
@@ -147,6 +152,10 @@ export async function loadDocData(run: Run, orderPublicId: string): Promise<DocD
   handlingFlags: (o.handling_flags as string[]) ?? [],
   price: o.price != null ? Number(o.price) : null,
   priceCurrency: o.price_currency,
+  basePrice: o.shipment_type === "domestic" && o.base_price != null ? Number(o.base_price) : null,
+  packingCharges: o.shipment_type === "domestic" ? Number(o.packing_charges ?? 0) : 0,
+  insuranceAmount: o.shipment_type === "domestic" && o.is_insured === true ? Number(o.insurance_amount ?? 0) : 0,
+  discountPercent: o.shipment_type === "domestic" ? Number(o.discount_percent ?? 0) : 0,
   notes: o.notes,
   boxes,
   totalGrossKg,

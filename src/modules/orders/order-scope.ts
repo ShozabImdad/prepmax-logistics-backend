@@ -1,5 +1,5 @@
 // Staff order-scope helpers: domestic | international | both.
-// Super-admin always has full access. Null shipment_type (legacy) is visible to everyone.
+// Super-admin always has full access. Every order has a shipment_type (NOT NULL).
 
 import type { StaffPrincipal } from "../auth/types.js";
 
@@ -17,14 +17,13 @@ export function effectiveOrderScope(staff: StaffPrincipal): OrderScope {
   return staff.orderScope ?? "both";
 }
 
-/** Whether this staff may access an order with the given shipment_type (null = legacy, always ok). */
+/** Whether this staff may access an order with the given shipment_type. */
 export function canAccessShipmentType(
   staff: StaffPrincipal,
   shipmentType: string | null | undefined,
 ): boolean {
   const scope = effectiveOrderScope(staff);
   if (scope === "both") return true;
-  if (shipmentType == null || shipmentType === "") return true; // unscoped legacy
   return shipmentType === scope;
 }
 
@@ -39,8 +38,7 @@ export function orderScopeSqlPredicate(
 ): string | null {
   const scope = effectiveOrderScope(staff);
   if (scope === "both") return null;
-  // Allow NULL (legacy) OR matching type.
-  return `(${alias}.shipment_type IS NULL OR ${alias}.shipment_type = '${scope}')`;
+  return `${alias}.shipment_type = '${scope}'`;
 }
 
 export function assertCanAccessShipmentType(
@@ -55,4 +53,10 @@ export function assertCanAccessShipmentType(
     err.status = 403;
     throw err;
   }
+}
+
+/** Manifests / de-manifests are international-only: staff scope must be international or both. */
+export function canUseManifests(staff: StaffPrincipal): boolean {
+  const scope = effectiveOrderScope(staff);
+  return scope === "international" || scope === "both";
 }
