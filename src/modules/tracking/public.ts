@@ -8,7 +8,7 @@
 // data, sender/cost basis, or raw carrier tracking numbers.
 
 import { pool } from "../../db/pool.js";
-import { redactCarrier, cleanEventText, cleanEventLocation } from "./sanitize.js";
+import { redactCarrier, cleanEventText, cleanEventLocation, normalizeStatusText } from "./sanitize.js";
 
 export interface PublicTrackingEvent {
   timestamp: string | null;
@@ -71,9 +71,10 @@ export async function publicTrack(trackingCode: string): Promise<PublicTracking 
     return {
       trackingCode: order.tracking_code,
       status: order.current_status,
-      // Redact carrier branding — the cached status text is a carrier event
-      // string (e.g. "Processed at APX LOGISTICS Facility") and leaks otherwise.
-      statusText: redactCarrier(order.current_status_text),
+      // The cached status text is a raw carrier event string (e.g. "Processed at
+      // APX LOGISTICS Facility") and fingerprints the carrier even with the brand
+      // stripped, so normalize it to a generic phrase for the customer.
+      statusText: normalizeStatusText(order.current_status_text),
       destinationCity: order.receiver_city,
       destinationCountry: order.receiver_country,
       // Not a confirmed date — use the later (safer) end of the working-day

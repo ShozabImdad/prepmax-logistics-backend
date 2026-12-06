@@ -99,67 +99,193 @@ export function redactCarrier(value: string | null | undefined): string | null {
   return out.length === 0 ? null : out;
 }
 
-// ── Customer-facing operational-detail cleanup ──────────────────────────────
-// Separate from carrier-brand redaction: this strips internal logistics noise
-// the customer shouldn't need to see — flight numbers/routes, aircraft linehaul
-// blocks, bag/piece/weight annotations — and normalizes Pakistan Post's postal
-// facility abbreviations. Applied at READ time to every stored event on the
-// public + customer surfaces, so it fixes historical events too (no re-sync or
-// data migration needed). Rules are derived from real SkyNet + Pakistan Post
-// event text captured live (2026-07):
-//   SkyNet:  "Linehaul Arrival - TG0346, 22 JUL 2026, ATD 00:18, LHE-BKK,
-//             ATA - 22 JUL 2026 - 03:56 1 Pcs 645.0 Kgs"
-//            "Sorted to Destination - Bagged for DXB, Item 01 Bag 13"
-//            "Arrived Hub - Arrived Lahore Piece: 1 Weight: 0.1 Kgs"
-//   PakPost: "Handedover to airline flight no:PK 0279 / QR 1014, Destination
-//             IQBGWA"  ·  "Booked at Sahiwal GPO"  ·  location "IMO Lahore"
+// ── Customer-facing event NORMALIZATION ─────────────────────────────────────
+// Carrier event text is full of operational detail that both clutters the
+// customer view AND fingerprints the real carrier even after brand names are
+// removed — e.g. Pakistan Post's "Dispatch from DMO Sahiwal to delivery office
+// Sahiwal GPO (BagID:BAG00556520)" or APX's "Processed at APX LOGISTICS
+// Facility" (which, with just the brand stripped, degrades to the broken, still-
+// identifying "Processed at  LOGISTICS Facility"). Surgical token-stripping is
+// fragile: every carrier invents new facility names (FMX "Sea Rose"), postal
+// codes and abbreviations, and any one we miss leaks.
 //
-// SkyNet stores its event as "<clean event name> - <operational detail>". The
-// operational detail (flight code, ATD/ATA, airport pair, bag/piece/weight) is
-// exactly what we drop, so we keep only the clean event name before the first
-// " - ". Pakistan Post has no " - " split, so for it we surgically cut the
-// "flight no ..." tail and a trailing "GPO".
+// So instead of trying to scrub raw text, we CLASSIFY each event into one of a
+// small set of generic, carrier-neutral phrases based on keyword signals (the
+// same signals the adapters' own mapStatus tables use), and show only that.
+// The raw text is never shown to the customer, so nothing can leak through it.
+// Applied at READ time on the public + customer surfaces, so historical events
+// are normalized too (no re-sync / data migration needed).
+//
+// Signals are derived from real event text captured live across every adapter:
+//   DPD:     "We've received your order details, and we're expecting your parcel"
+//   APX:     "Shipment booked" · "SHIPMENT MANIFESTED" · "Processed at APX
+//            LOGISTICS Facility" · "Shipment Picked Up By APX LOGISTICS" ·
+//            "SHIPMENT DEPARTED FROM ISLAMABAD" · "SHIPMENT IN TRANSIT"
+//   SkyNet:  "Collection" · "Shipment Information Received" · "Arrived Hub -
+//            Arrived Lahore Piece: 1 Weight: 4.25 Kgs" · "Linehaul Departure -
+//            TG0346..." · "Sorted to Destination - Bagged for RUH..." · "In
+//            Transit to Destination"
+//   PakPost: "Booked at Lahore" · "Dispatch from booking office Lahore GPO to
+//            district mail office Lahore" · "Dispatch from DMO Sahiwal to
+//            delivery office Sahiwal GPO (BagID:...)" · "Sent out for delivery"
+//            · "Delivered at delivery office Sahiwal GPO to ADDRESSEE"
+//   FMX:     "Booked At Sahiwal Sea Rose" · "Dispatched From Sahiwal Sea Rose"
+//            · "Inward at ISB City" · "Delivered at ISB City"
+
+// The canonical customer-facing phrases. Order below in classify() matters:
+// more specific / terminal states are checked first.
+const PHRASE = {
+  delivered: "Delivered",
+  out_for_delivery: "Out for delivery",
+  exception: "Delivery exception",
+  booked: "Booked",
+  info_received: "Shipment information received",
+  picked_up: "Picked up",
+  arrived: "Arrived at facility",
+  departed: "Departed facility",
+  customs: "Customs clearance",
+  in_transit: "In transit",
+  update: "Shipment update",
+} as const;
 
 /**
- * Clean an event DESCRIPTION for customer display. Removes flight/linehaul and
- * bag/piece/weight detail. Never returns null (an event always keeps a label);
- * callers already fall back to "Shipment update" if this yields empty.
+ * Classify a raw carrier event description into a generic customer-facing phrase.
+ * Returns null only for empty input. Never echoes any part of the raw text, so
+ * no carrier-identifying detail can pass through.
  */
-export function cleanEventText(value: string | null | undefined): string {
-  if (!value) return "";
-  let out = value;
+function classifyEvent(value: string): string {
+  const t = value.toLowerCase();
 
-  // SkyNet: keep only the clean event name before the first " - " separator.
-  // ("Linehaul Arrival - TG0346, ...645.0 Kgs" -> "Linehaul Arrival";
-  //  "Sorted to Destination - Bagged for DXB..." -> "Sorted to Destination").
-  const dash = out.indexOf(" - ");
-  if (dash !== -1) out = out.slice(0, dash);
+  // Terminal / high-signal states first.
+  // "out for delivery" / "sent out for delivery" / "with delivery" must beat
+  // the plain "deliver"/"delivered" check below.
+  if (/out for delivery|sent out for delivery|with delivery|on vehicle for delivery/.test(t)) {
+    return PHRASE.out_for_delivery;
+  }
+  if (/delivered|deliver item|delivery done|consignee|addressee|received by/.test(t)) {
+    return PHRASE.delivered;
+  }
+  if (/returned|undelivered|failed|unsuccessful|refused|exception|held|on hold|retention|delay|cancel|attempt|redirect|not received/.test(t)) {
+    return PHRASE.exception;
+  }
 
-  // Pakistan Post (no " - " split): cut the flight-number tail
-  // ("Handedover to airline flight no:PK 0279 / QR 1014, ..." ->
-  //  "Handedover to airline") and drop a trailing "GPO"
-  // ("Booked at Sahiwal GPO" -> "Booked at Sahiwal").
-  out = out.replace(/\s*flight\s*no\b.*$/i, "");
-  out = out.replace(/\s+GPO\b\.?$/i, "");
+  // Movement in/out of facilities. Checked BEFORE "booked", because postal
+  // text like "Dispatch from booking office ..." is a departure, not a booking
+  // — the facility word "booking office" must not be mistaken for the event.
+  if (/out[- ]?ward|departed|departure|dispatch|forwarded|linehaul departure|sorted to|bagged for|handed ?over to airline|send item/.test(t)) {
+    return PHRASE.departed;
+  }
+  if (/in[- ]?ward|arrived|arrival|received at|reached|at facility|at hub|linehaul arrival|receive item/.test(t)) {
+    return PHRASE.arrived;
+  }
 
-  return out.replace(/\s{2,}/g, " ").trim();
+  // Customs / international handling.
+  if (/customs|office of exchange|duty|clearance/.test(t)) {
+    return PHRASE.customs;
+  }
+
+  // Early lifecycle.
+  if (/\bbooked\b|\bbooking\b|consignment created|order created|shipment created/.test(t)) {
+    return PHRASE.booked;
+  }
+  if (/information received|info received|details.*(expecting|received|not yet)|manifest|awaiting|data received/.test(t)) {
+    return PHRASE.info_received;
+  }
+  if (/picked up|pickup|pick up|collected|collection/.test(t)) {
+    return PHRASE.picked_up;
+  }
+
+  // Generic transit.
+  if (/in transit|transit|on route|on the way|processed|processing|hub|facility/.test(t)) {
+    return PHRASE.in_transit;
+  }
+
+  // Unknown wording: fall back to a neutral phrase rather than echoing raw text,
+  // so a new/unseen carrier string can never leak carrier-identifying detail.
+  // (Logged so the classifier can be extended from production data.)
+  console.warn(`sanitize: unclassified event description "${value}" -> generic`);
+  return PHRASE.update;
 }
 
 /**
- * Clean an event LOCATION for customer display. Strips Pakistan Post's postal
- * facility abbreviations (IMO = International Mail Office, GPO = General Post
- * Office) as leading/trailing whole words, and drops the literal "-" placeholder
- * PakPost uses for location-less rows. Capitalization is left untouched
- * (e.g. "BAGHDAD" stays as-is). Returns null when nothing meaningful remains.
+ * Normalize an event DESCRIPTION for customer display: returns a generic,
+ * carrier-neutral phrase (never the raw carrier text). Never returns null (an
+ * event always keeps a label); callers may still fall back to "Shipment update".
+ */
+export function cleanEventText(value: string | null | undefined): string {
+  if (!value || !value.trim()) return "";
+  return classifyEvent(value.trim());
+}
+
+/**
+ * Normalize an event's cached headline STATUS TEXT for customer display. Same
+ * classification as cleanEventText, but preserves null for "no status".
+ */
+export function normalizeStatusText(value: string | null | undefined): string | null {
+  if (!value || !value.trim()) return value ?? null;
+  return classifyEvent(value.trim());
+}
+
+// ── Customer-facing LOCATION cleanup ────────────────────────────────────────
+// The location field is kept (a city is useful to the customer) but reduced to a
+// clean place name: facility identifiers, postal-office tags and carrier branch
+// names appended to the city are stripped, since they fingerprint the carrier
+// (e.g. FMX "Sahiwal Sea Rose" -> "Sahiwal"; PakPost "IMO Lahore" / "Lahore
+// GPO" -> "Lahore"; "ISB City" -> "ISB"). We keep the leading place token(s)
+// and drop recognised facility/office suffixes and codes.
+
+// Whole-word facility / postal / office / carrier-branch tokens to strip from a
+// location. Multi-word first. These never form part of a real city name we want
+// to keep, in this data set.
+const LOCATION_NOISE = [
+  "international mail office",
+  "district mail office",
+  "general post office",
+  "delivery office",
+  "booking office",
+  "post office",
+  "mail office",
+  "sorting office",
+  "sea rose",        // FMX branch/facility name
+  "gpo",
+  "dmo",
+  "imo",
+  "hub",
+  "facility",
+  "depot",
+  "branch",
+  "warehouse",
+  "office",
+  "city",            // "ISB City" -> "ISB"
+];
+
+const LOCATION_NOISE_RE = LOCATION_NOISE.map(
+  (w) => new RegExp(`(^|[^a-z0-9])(${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})(?=[^a-z0-9]|$)`, "gi"),
+);
+
+/**
+ * Clean an event LOCATION for customer display. Strips facility/postal/office
+ * identifiers and carrier-branch names, any "(BagID:...)"-style parentheticals,
+ * and the literal "-" placeholder. Capitalization is left untouched. Returns
+ * null when nothing meaningful remains.
  */
 export function cleanEventLocation(value: string | null | undefined): string | null {
   if (!value) return value ?? null;
   let out = value.trim();
   if (!out || out === "-") return null;
+
+  // Drop any parenthetical (e.g. "(BagID:BAG00556520)").
+  out = out.replace(/\([^)]*\)/g, " ");
+
+  // Strip facility / postal / office / branch tokens wherever they appear.
+  for (const re of LOCATION_NOISE_RE) out = out.replace(re, "$1");
+
+  // Tidy separators left behind.
   out = out
-    .replace(/^(?:IMO|GPO)\s+/i, "")
-    .replace(/\s+(?:IMO|GPO)$/i, "")
     .replace(/\s{2,}/g, " ")
+    .replace(/\s+([,.;:])/g, "$1")
+    .replace(/^[\s,;:.-]+|[\s,;:.-]+$/g, "")
     .trim();
+
   return out.length === 0 ? null : out;
 }
