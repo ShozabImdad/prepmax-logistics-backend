@@ -116,6 +116,8 @@ const URDU_NOT_INSURED =
   "یہ پارسل بیمہ شدہ نہیں ہے۔ پارسل گم ہونے یا نقصان کی صورت میں کمپنی کسی قسم کے ہرجانے کی ذمہ دار نہیں ہوگی۔";
 // Short forms for the small shipping label.
 const URDU_INSURED_SHORT = "بیمہ شدہ — نقصان کی صورت میں کمپنی ہرجانہ ادا کرے گی";
+const URDU_POLICY =
+  "انشورڈ پارسل کی صورت میں کلیم انشورنس شدہ رقم کے مطابق، جبکہ بغیر انشورنس صرف بکنگ کی رقم واپس کی جائے گی۔میں  کمپنی کی پالیسی پڑھ کر دستخط کر رہا/رہی ہوں۔";
 const URDU_NOT_INSURED_SHORT = "بغیر بیمہ — نقصان کی صورت میں کمپنی ذمہ دار نہیں";
 
 /** Bottom terms block — international AWB/receipt only. */
@@ -125,9 +127,9 @@ function termsNotice(d: DocData): string {
 }
 
 /** Insurance line for AWB / receipt. Empty unless the order is domestic. */
-function insuranceNotice(d: DocData): string {
+function insuranceNotice(d: DocData, usePolicy = false): string {
   if (d.shipmentType !== "domestic") return "";
-  const text = d.isInsured ? URDU_INSURED : URDU_NOT_INSURED;
+  const text = usePolicy ? URDU_POLICY : d.isInsured ? URDU_INSURED : URDU_NOT_INSURED;
   return `<div class="urdu-notice urdu-insurance ${d.isInsured ? "ins-yes" : "ins-no"}">${text}</div>`;
 }
 
@@ -376,7 +378,7 @@ export function awbHtml(d: DocData, barcode: string): string {
       </div>
     </div>
 
-    ${insuranceNotice(d)}
+    ${insuranceNotice(d, true)}
     ${termsNotice(d)}
 
     <div class="foot">
@@ -507,7 +509,7 @@ export function shippingBillHtml(d: DocData, barcode: string): string {
   const pieces = `${String(d.pieceCount).padStart(1, "0")} / ${String(d.pieceCount).padStart(1, "0")}`;
 
   const insuredRow = d.shipmentType === "domestic"
-    ? `<div class="ins-row">${d.isInsured ? URDU_INSURED_SHORT : URDU_NOT_INSURED_SHORT}</div>`
+    ? `<div class="ins-row">${URDU_POLICY}</div>`
     : "";
 
   return `<!doctype html><html><head><meta charset="utf-8"><style>${urduFontFaceCss}${SHARED_CSS}
@@ -543,7 +545,7 @@ export function shippingBillHtml(d: DocData, barcode: string): string {
     .bill .meta .v { font-size:10.5px; margin-top:2px; }
     .bill .awb { padding:8px; font-weight:800; font-size:11px; border-bottom:1px solid #000; }
     .bill .barcodewrap { position:relative; padding:10px 8px; display:flex; align-items:center; justify-content:space-between; flex:1 1 auto; }
-    .bill .ins-row { direction:rtl; text-align:center; unicode-bidi:isolate; border-top:1.5px solid #000; padding:3px 6px; font-size:10px; font-weight:700; line-height:1.9;
+    .bill .ins-row { direction:rtl; text-align:center; unicode-bidi:isolate; border-top:1.5px solid #000; padding:3px 6px; font-size:7.5px; font-weight:700; line-height:1.8;
       font-family:"Noto Nastaliq Urdu","Jameel Noori Nastaleeq","Urdu Typesetting","Segoe UI",Arial,sans-serif; }
     .bill .barcodewrap { min-height:0; overflow:hidden; }
     .bill .barcodewrap .barcode-img { height:86px; max-height:100%; width:auto; max-width:100%; }
