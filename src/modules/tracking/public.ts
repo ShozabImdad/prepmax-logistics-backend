@@ -55,10 +55,12 @@ export async function publicTrack(trackingCode: string): Promise<PublicTracking 
       [order.id],
     );
 
-    // All tracking events across the order's legs, newest first. We do NOT
-    // expose which carrier — only the location + description the customer needs.
+    // All tracking events across the order's legs, newest first. We select
+    // sl.carrier only to decide how aggressively to clean each event for the
+    // customer (domestic carriers are normalized to generic phrases); the
+    // carrier itself is never returned to the customer.
     const events = await client.query(
-      `SELECT te.event_time, te.event_time_raw, te.location, te.description
+      `SELECT te.event_time, te.event_time_raw, te.location, te.description, sl.carrier
          FROM tracking_events te
          JOIN shipment_legs sl ON sl.id = te.shipment_leg_id
         WHERE sl.order_id = $1
@@ -66,15 +68,21 @@ export async function publicTrack(trackingCode: string): Promise<PublicTracking 
       [order.id],
     );
 
+    // Carrier driving the cached headline status: the most-recent event's leg
+    // carrier (events are newest-first). Used only to pick the cleanup policy
+    // for current_status_text; not exposed to the customer.
+    const headlineCarrier = (events.rows[0]?.carrier as string | null) ?? null;
+
     await client.query("COMMIT");
 
     return {
       trackingCode: order.tracking_code,
       status: order.current_status,
-      // The cached status text is a raw carrier event string (e.g. "Processed at
-      // APX LOGISTICS Facility") and fingerprints the carrier even with the brand
-      // stripped, so normalize it to a generic phrase for the customer.
-      statusText: normalizeStatusText(order.current_status_text),
+      // The cached status text is a raw carrier event string. Strip the brand
+      // first (redactCarrier), then: domestic carriers are normalized to a
+      // generic phrase (the raw text fingerprints them even without the brand);
+      // international carriers keep their brand-stripped wording, as before.
+      statusText: normalizeStatusText(redactCarrier(order.current_status_text), headlineCarrier),
       destinationCity: order.receiver_city,
       destinationCountry: order.receiver_country,
       // Not a confirmed date — use the later (safer) end of the working-day
@@ -93,8 +101,8 @@ export async function publicTrack(trackingCode: string): Promise<PublicTracking 
       // cleaned too.
       events: events.rows.map((e) => ({
         timestamp: e.event_time ? new Date(e.event_time).toISOString() : (e.event_time_raw ?? null),
-        location: cleanEventLocation(redactCarrier(e.location)),
-        description: cleanEventText(redactCarrier(e.description)) || "Shipment update",
+        location: cleanEventLocation(redactCarrier(e.location), e.carrier),
+        description: cleanEventText(redactCarrier(e.description), e.carrier) || "Shipment update",
       })),
     };
   } catch (e) {

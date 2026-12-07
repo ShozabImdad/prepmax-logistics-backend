@@ -761,7 +761,7 @@ export async function getOrderDetail(
       orderStatus: order.order_status,
       currentStatus: order.current_status,
       currentStatusText: opts.forCustomer
-        ? normalizeStatusText(order.current_status_text)
+        ? normalizeStatusText(redactCarrier(order.current_status_text), events.rows[0]?.carrier as string | null)
         : order.current_status_text,
       lastSyncedAt: order.last_synced_at,
       // Sender: hidden from customers UNLESS the order is pending_approval
@@ -801,9 +801,9 @@ export async function getOrderDetail(
       ),
       trackingEvents: events.rows.map((e) => ({
         time: e.event_time, timeRaw: e.event_time_raw,
-        location: opts.forCustomer ? cleanEventLocation(redactCarrier(e.location)) : e.location,
+        location: opts.forCustomer ? cleanEventLocation(redactCarrier(e.location), e.carrier) : e.location,
         description: opts.forCustomer
-          ? (cleanEventText(redactCarrier(e.description)) || "Shipment update")
+          ? (cleanEventText(redactCarrier(e.description), e.carrier) || "Shipment update")
           : e.description,
         carrier: opts.forCustomer ? undefined : e.carrier,
         leg: e.sequence,

@@ -99,32 +99,49 @@ export function redactCarrier(value: string | null | undefined): string | null {
   return out.length === 0 ? null : out;
 }
 
-// ── Customer-facing event NORMALIZATION ─────────────────────────────────────
-// Carrier event text is full of operational detail that both clutters the
-// customer view AND fingerprints the real carrier even after brand names are
-// removed — e.g. Pakistan Post's "Dispatch from DMO Sahiwal to delivery office
-// Sahiwal GPO (BagID:BAG00556520)" or APX's "Processed at APX LOGISTICS
-// Facility" (which, with just the brand stripped, degrades to the broken, still-
-// identifying "Processed at  LOGISTICS Facility"). Surgical token-stripping is
-// fragile: every carrier invents new facility names (FMX "Sea Rose"), postal
-// codes and abbreviations, and any one we miss leaks.
+// ── Domestic vs international cleanup policy ─────────────────────────────────
+// International carriers (DPD, APX/SmartCargo, SkyNet, DHL, UPS, FedEx, EMX) keep
+// their original descriptive event text — only brand names + the old operational
+// noise (flight numbers, linehaul/bag/weight, IMO/GPO tags) are stripped. This is
+// how tracking worked before and the client wants it unchanged.
 //
-// So instead of trying to scrub raw text, we CLASSIFY each event into one of a
-// small set of generic, carrier-neutral phrases based on keyword signals (the
-// same signals the adapters' own mapStatus tables use), and show only that.
-// The raw text is never shown to the customer, so nothing can leak through it.
-// Applied at READ time on the public + customer surfaces, so historical events
-// are normalized too (no re-sync / data migration needed).
+// Domestic carriers (M&P, TCS, Sonic, Leopards, FMX, Pakistan Post) are treated
+// aggressively, because their event text fingerprints the carrier even after the
+// brand is removed — e.g. Pakistan Post's "Dispatch from DMO Sahiwal to delivery
+// office Sahiwal GPO (BagID:BAG00556520)" or FMX's "Dispatched From Sahiwal Sea
+// Rose". For these we don't try to scrub the raw text (fragile: every carrier
+// invents new facility names and codes); we CLASSIFY each event into a small set
+// of generic, carrier-neutral phrases and show only that, so nothing leaks.
 //
-// Signals are derived from real event text captured live across every adapter:
-//   DPD:     "We've received your order details, and we're expecting your parcel"
-//   APX:     "Shipment booked" · "SHIPMENT MANIFESTED" · "Processed at APX
-//            LOGISTICS Facility" · "Shipment Picked Up By APX LOGISTICS" ·
-//            "SHIPMENT DEPARTED FROM ISLAMABAD" · "SHIPMENT IN TRANSIT"
-//   SkyNet:  "Collection" · "Shipment Information Received" · "Arrived Hub -
-//            Arrived Lahore Piece: 1 Weight: 4.25 Kgs" · "Linehaul Departure -
-//            TG0346..." · "Sorted to Destination - Bagged for RUH..." · "In
-//            Transit to Destination"
+// Pakistan Post counts as domestic for cleanup even though it's a "both" carrier,
+// since its postal vocabulary is the worst offender.
+//
+// The carrier key is passed from the read sites (the event's shipment_leg.carrier
+// / the order's active-leg carrier). When it's unknown/missing we default to the
+// SAFE (strict) path so an unrecognised carrier can't leak by accident.
+const DOMESTIC_STRICT_CARRIERS = new Set(["mnp", "tcs", "sonic", "leopards", "fmx", "pakpost"]);
+
+/**
+ * Whether a carrier gets the strict generic-phrase normalization (domestic) vs
+ * the original descriptive cleanup (international). Unknown/undefined -> strict
+ * (fail safe). An explicitly international carrier -> false.
+ */
+export function usesStrictNormalization(carrier: string | null | undefined): boolean {
+  if (!carrier) return true; // unknown -> safe default
+  const c = carrier.toLowerCase();
+  if (DOMESTIC_STRICT_CARRIERS.has(c)) return true;
+  // Known international carriers keep original behavior.
+  if (INTERNATIONAL_CARRIERS.has(c)) return false;
+  // Any other unrecognised carrier -> safe default.
+  return true;
+}
+
+const INTERNATIONAL_CARRIERS = new Set([
+  "dpd", "smartcargo-apx", "snwwe", "dhl", "ups", "fedex", "emx",
+]);
+
+// ── Strict normalization (DOMESTIC carriers only) ───────────────────────────
+// Signals derived from real domestic event text:
 //   PakPost: "Booked at Lahore" · "Dispatch from booking office Lahore GPO to
 //            district mail office Lahore" · "Dispatch from DMO Sahiwal to
 //            delivery office Sahiwal GPO (BagID:...)" · "Sent out for delivery"
@@ -207,23 +224,49 @@ function classifyEvent(value: string): string {
   return PHRASE.update;
 }
 
-/**
- * Normalize an event DESCRIPTION for customer display: returns a generic,
- * carrier-neutral phrase (never the raw carrier text). Never returns null (an
- * event always keeps a label); callers may still fall back to "Shipment update".
- */
-export function cleanEventText(value: string | null | undefined): string {
-  if (!value || !value.trim()) return "";
-  return classifyEvent(value.trim());
+// ── Original descriptive cleanup (INTERNATIONAL carriers) ───────────────────
+// Keeps the carrier's own event wording; only strips operational noise. Derived
+// from real SkyNet + legacy event text:
+//   SkyNet:  "Linehaul Arrival - TG0346, 22 JUL 2026, ATD 00:18, LHE-BKK,
+//             ATA - 22 JUL 2026 - 03:56 1 Pcs 645.0 Kgs"
+//            "Sorted to Destination - Bagged for DXB, Item 01 Bag 13"
+//            "Arrived Hub - Arrived Lahore Piece: 1 Weight: 0.1 Kgs"
+// SkyNet stores "<clean event name> - <operational detail>"; keep only the clean
+// name before the first " - ". For non-split text, cut a "flight no ..." tail and
+// a trailing "GPO".
+function cleanEventTextLegacy(value: string): string {
+  let out = value;
+  const dash = out.indexOf(" - ");
+  if (dash !== -1) out = out.slice(0, dash);
+  out = out.replace(/\s*flight\s*no\b.*$/i, "");
+  out = out.replace(/\s+GPO\b\.?$/i, "");
+  return out.replace(/\s{2,}/g, " ").trim();
 }
 
 /**
- * Normalize an event's cached headline STATUS TEXT for customer display. Same
- * classification as cleanEventText, but preserves null for "no status".
+ * Clean an event DESCRIPTION for customer display. For domestic carriers returns
+ * a generic, carrier-neutral phrase (never the raw text). For international
+ * carriers keeps the carrier's own wording with only operational noise stripped.
+ * Never returns null (an event always keeps a label); callers may still fall back
+ * to "Shipment update".
  */
-export function normalizeStatusText(value: string | null | undefined): string | null {
+export function cleanEventText(value: string | null | undefined, carrier?: string | null): string {
+  if (!value || !value.trim()) return "";
+  return usesStrictNormalization(carrier)
+    ? classifyEvent(value.trim())
+    : cleanEventTextLegacy(value.trim());
+}
+
+/**
+ * Clean/normalize an order's cached headline STATUS TEXT for customer display.
+ * Domestic -> generic phrase; international -> brand already redacted by the
+ * caller, so only operational noise is stripped. Preserves null for "no status".
+ */
+export function normalizeStatusText(value: string | null | undefined, carrier?: string | null): string | null {
   if (!value || !value.trim()) return value ?? null;
-  return classifyEvent(value.trim());
+  return usesStrictNormalization(carrier)
+    ? classifyEvent(value.trim())
+    : cleanEventTextLegacy(value.trim());
 }
 
 // ── Customer-facing LOCATION cleanup ────────────────────────────────────────
@@ -264,22 +307,38 @@ const LOCATION_NOISE_RE = LOCATION_NOISE.map(
 );
 
 /**
- * Clean an event LOCATION for customer display. Strips facility/postal/office
- * identifiers and carrier-branch names, any "(BagID:...)"-style parentheticals,
- * and the literal "-" placeholder. Capitalization is left untouched. Returns
- * null when nothing meaningful remains.
+ * Clean an event LOCATION for customer display.
+ *
+ * Domestic carriers: strip facility/postal/office identifiers and carrier-branch
+ * names, any "(BagID:...)"-style parentheticals, and the "-" placeholder, reducing
+ * to the city (e.g. FMX "Sahiwal Sea Rose" -> "Sahiwal").
+ *
+ * International carriers: original behavior — only strip the IMO/GPO postal tags
+ * as leading/trailing words and drop the "-" placeholder; everything else (city,
+ * airport names) is kept as-is.
+ *
+ * Capitalization is left untouched. Returns null when nothing meaningful remains.
  */
-export function cleanEventLocation(value: string | null | undefined): string | null {
+export function cleanEventLocation(value: string | null | undefined, carrier?: string | null): string | null {
   if (!value) return value ?? null;
   let out = value.trim();
   if (!out || out === "-") return null;
 
+  if (!usesStrictNormalization(carrier)) {
+    // International: original light cleanup only.
+    out = out
+      .replace(/^(?:IMO|GPO)\s+/i, "")
+      .replace(/\s+(?:IMO|GPO)$/i, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+    return out.length === 0 ? null : out;
+  }
+
+  // Domestic: aggressive facility/branch stripping.
   // Drop any parenthetical (e.g. "(BagID:BAG00556520)").
   out = out.replace(/\([^)]*\)/g, " ");
-
   // Strip facility / postal / office / branch tokens wherever they appear.
   for (const re of LOCATION_NOISE_RE) out = out.replace(re, "$1");
-
   // Tidy separators left behind.
   out = out
     .replace(/\s{2,}/g, " ")
