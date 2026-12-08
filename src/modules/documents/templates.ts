@@ -465,7 +465,7 @@ export function receiptHtml(d: DocData, barcode: string): string {
       Track your shipment anytime at Prep Max Logistics using tracking number <strong>${esc(d.trackingCode)}</strong>.
     </div>
 
-    ${insuranceNotice(d)}
+    ${insuranceNotice(d, true)}
     ${termsNotice(d)}
 
     <div class="foot">
