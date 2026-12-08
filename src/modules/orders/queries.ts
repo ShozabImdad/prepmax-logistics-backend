@@ -839,6 +839,61 @@ export async function getOrderDetail(
   });
 }
 
+export interface OrderStats {
+  total: number;
+  domestic: number;
+  international: number;
+  pending: number;
+  awaitingCarrier: number;
+  active: number;
+  delivered: number;
+  cancelled: number;
+}
+
+/** Aggregate order counts for the list-page KPIs. Branch + order_scope applied. */
+export async function getOrderStats(
+  run: Run,
+  scopeStaff?: StaffPrincipal,
+): Promise<OrderStats> {
+  return run(async (sql) => {
+    const scopePred = scopeStaff ? orderScopeSqlPredicate(scopeStaff, "orders") : null;
+    const where = scopePred ? `WHERE ${scopePred}` : "";
+    const { rows } = await sql.query<{
+      total: number;
+      domestic: number;
+      international: number;
+      pending: number;
+      awaiting_carrier: number;
+      active: number;
+      delivered: number;
+      cancelled: number;
+    }>(
+      `SELECT
+         count(*)::int AS total,
+         count(*) FILTER (WHERE shipment_type = 'domestic')::int AS domestic,
+         count(*) FILTER (WHERE shipment_type = 'international')::int AS international,
+         count(*) FILTER (WHERE order_status = 'pending_approval')::int AS pending,
+         count(*) FILTER (WHERE order_status = 'awaiting_carrier')::int AS awaiting_carrier,
+         count(*) FILTER (WHERE order_status = 'active')::int AS active,
+         count(*) FILTER (WHERE order_status = 'delivered')::int AS delivered,
+         count(*) FILTER (WHERE order_status = 'cancelled')::int AS cancelled
+       FROM orders
+       ${where}`,
+    );
+    const r = rows[0]!;
+    return {
+      total: r.total,
+      domestic: r.domestic,
+      international: r.international,
+      pending: r.pending,
+      awaitingCarrier: r.awaiting_carrier,
+      active: r.active,
+      delivered: r.delivered,
+      cancelled: r.cancelled,
+    };
+  });
+}
+
 /** Distinct carrier names currently attached to any order's legs, for the admin filter dropdown. */
 export async function listCarriers(run: Run): Promise<string[]> {
   return run(async (sql) => {

@@ -27,6 +27,7 @@ import {
   listOrders,
   listCarriers,
   listSyncableOrders,
+  getOrderStats,
   getOrderDetail,
   resolveOrderId,
   editOrder,
@@ -153,6 +154,20 @@ orderRouter.get(
     return res.json({ orders });
   }),
 );
+
+// ── STAFF: order list KPIs (counts by type + status) ─────────────────────────
+orderRouter.get(
+  "/stats",
+  requireStaff,
+  requirePermission("orders.view"),
+  asyncHandler(async (req, res) => {
+    const staff = req.auth!;
+    if (!isStaff(staff)) return res.status(403).json({ error: "Staff only" });
+    const stats = await getOrderStats(req.db!, staff);
+    return res.json({ stats });
+  }),
+);
+
 // ── STAFF: order detail ─────────────────────────────────────────────────────
 orderRouter.get(
   "/carriers",
