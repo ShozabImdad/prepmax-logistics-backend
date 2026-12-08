@@ -40,7 +40,9 @@ courierRouter.get(
     // Staff management screen wants inactive couriers visible too (so they
     // can be reactivated), unless explicitly asked to filter.
     const activeOnly = req.query.activeOnly === "true";
-    const couriers = await listCouriers(req.db!, { activeOnly });
+    const rawType = typeof req.query.shipmentType === "string" ? req.query.shipmentType : undefined;
+    const shipmentType = rawType === "domestic" || rawType === "international" ? rawType : undefined;
+    const couriers = await listCouriers(req.db!, { activeOnly, shipmentType });
     return res.json({ couriers });
   }),
 );
@@ -115,7 +117,9 @@ portalCourierRouter.get(
   "/",
   requireCustomer,
   asyncHandler(async (req, res) => {
-    const couriers = await listCouriers(req.db!, { activeOnly: true });
+    const rawType = typeof req.query.shipmentType === "string" ? req.query.shipmentType : undefined;
+    const shipmentType = rawType === "domestic" || rawType === "international" ? rawType : undefined;
+    const couriers = await listCouriers(req.db!, { activeOnly: true, shipmentType });
     return res.json({ couriers });
   }),
 );

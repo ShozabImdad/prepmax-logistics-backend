@@ -1,14 +1,29 @@
 // Validation schemas for the courier catalog (Direct / Via / By Sea service
-// options). Mirrors the shape of couriers/queries.ts's CourierInput and the
-// admin frontend's CourierFormModal.
+// options, domestic or international). Mirrors couriers/queries.ts and the
+// admin CouriersPanel form.
 
 import { z } from "zod";
 
 export const courierCategorySchema = z.enum(["Direct", "Via", "By Sea"]);
 export const courierLevelSchema = z.enum(["Standard", "Express", "Freight"]);
+export const courierShipmentTypeSchema = z.enum(["domestic", "international"]);
+
+const noDomesticBySea = <T extends { shipmentType?: string; category?: string }>(
+  v: T,
+  ctx: z.RefinementCtx,
+) => {
+  if (v.shipmentType === "domestic" && v.category === "By Sea") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Domestic couriers cannot use the By Sea category",
+      path: ["category"],
+    });
+  }
+};
 
 export const createCourierSchema = z
   .object({
+    shipmentType: courierShipmentTypeSchema.default("international"),
     category: courierCategorySchema,
     name: z.string().min(1, "Name is required").max(200),
     level: courierLevelSchema,
@@ -20,10 +35,12 @@ export const createCourierSchema = z
   .refine((v) => v.maxDays >= v.minDays, {
     message: "Max days must be greater than or equal to min days",
     path: ["maxDays"],
-  });
+  })
+  .superRefine(noDomesticBySea);
 
 export const updateCourierSchema = z
   .object({
+    shipmentType: courierShipmentTypeSchema.optional(),
     category: courierCategorySchema.optional(),
     name: z.string().min(1).max(200).optional(),
     level: courierLevelSchema.optional(),
@@ -35,7 +52,8 @@ export const updateCourierSchema = z
   .refine((v) => v.minDays === undefined || v.maxDays === undefined || v.maxDays >= v.minDays, {
     message: "Max days must be greater than or equal to min days",
     path: ["maxDays"],
-  });
+  })
+  .superRefine(noDomesticBySea);
 
 export type CreateCourierInput = z.infer<typeof createCourierSchema>;
 export type UpdateCourierInput = z.infer<typeof updateCourierSchema>;

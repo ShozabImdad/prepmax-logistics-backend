@@ -26,9 +26,9 @@ export async function resolveOrderId(run: Run, orderPublicId: string): Promise<s
   });
 }
 
-async function findOrderIdByPublicId(sql: Sql, orderPublicId: string): Promise<{ id: string; branch_id: string; order_status: string; customer_id: string | null; service_type: string | null } | null> {
-  const { rows } = await sql.query<{ id: string; branch_id: string; order_status: string; customer_id: string | null; service_type: string | null }>(
-    "SELECT id, branch_id, order_status, customer_id, service_type FROM orders WHERE public_id = $1",
+async function findOrderIdByPublicId(sql: Sql, orderPublicId: string): Promise<{ id: string; branch_id: string; order_status: string; customer_id: string | null; service_type: string | null; shipment_type: string | null } | null> {
+  const { rows } = await sql.query<{ id: string; branch_id: string; order_status: string; customer_id: string | null; service_type: string | null; shipment_type: string | null }>(
+    "SELECT id, branch_id, order_status, customer_id, service_type, shipment_type FROM orders WHERE public_id = $1",
     [orderPublicId],
   );
   return rows[0] ?? null;
@@ -349,7 +349,7 @@ export async function attachLegs(run: Run, orderPublicId: string, legs: LegInput
     let newStatus = order.order_status;
     let justActivated = false;
     if (order.order_status === "awaiting_carrier") {
-      const range = await lookupDeliveryRange(sql, order.service_type);
+      const range = await lookupDeliveryRange(sql, order.service_type, order.shipment_type);
       if (range) {
         const today = new Date();
         const min = toDateOnly(addWorkingDays(today, range.minDays));
