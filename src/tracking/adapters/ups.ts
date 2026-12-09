@@ -1,5 +1,6 @@
 import { chromium, type Browser } from "patchright";
 import type { CarrierAdapter, NormalizedTracking, TrackingEvent, ShipmentStatus } from "./types.js";
+import { bridgeEnabled, serveFromCache } from "./remote-adapter.js";
 
 // UPS's tracking data comes from https://webapis.ups.com/track/api/Track/GetStatus,
 // which sits behind Akamai Bot Manager - same family of protection as DHL.
@@ -175,6 +176,14 @@ export const upsAdapter: CarrierAdapter = {
   carrierName: "ups",
 
   async track(trackingNumber: string): Promise<NormalizedTracking | null> {
+    // Residential-worker bridge: when enabled, UPS is Akamai-blocked from the
+    // datacenter IP, so serve the result the worker fetched on a home IP and
+    // pushed to the cache instead of launching a (doomed) browser here. When the
+    // bridge is off, fall through to the original direct-browser path below.
+    if (bridgeEnabled()) {
+      return serveFromCache("ups", trackingNumber);
+    }
+
     const browser = await getBrowser();
     // UPS's Akamai blocks the GetStatus POST on a subset of sessions
     // (net::ERR_FAILED), intermittently - measured ~1 in 3 fails, and a fresh

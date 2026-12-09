@@ -1,5 +1,6 @@
 import { chromium, type Browser } from "patchright";
 import type { CarrierAdapter, NormalizedTracking, TrackingEvent, ShipmentStatus } from "./types.js";
+import { bridgeEnabled, serveFromCache } from "./remote-adapter.js";
 
 // DHL's tracking data comes from https://www.dhl.com/utapi, which is
 // protected by Akamai Bot Manager (ak_bmsc / bm_sz / _abck cookies).
@@ -88,6 +89,13 @@ export const dhlAdapter: CarrierAdapter = {
   carrierName: "dhl",
 
   async track(trackingNumber: string): Promise<NormalizedTracking | null> {
+    // Residential-worker bridge: DHL is Akamai-blocked from the datacenter IP,
+    // so when the bridge is enabled serve the worker's cached result instead of
+    // launching a browser. Bridge off -> original direct-browser path below.
+    if (bridgeEnabled()) {
+      return serveFromCache("dhl", trackingNumber);
+    }
+
     const browser = await getBrowser();
     const context = await browser.newContext({
       userAgent:

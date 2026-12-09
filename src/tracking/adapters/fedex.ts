@@ -1,5 +1,6 @@
 import { chromium, type Browser } from "patchright";
 import type { CarrierAdapter, NormalizedTracking, TrackingEvent, ShipmentStatus } from "./types.js";
+import { bridgeEnabled, serveFromCache } from "./remote-adapter.js";
 
 // FedEx's guest tracking data comes from https://api.fedex.com/track/v2/shipments,
 // called by www.fedex.com/wtrk/track/?trknbr=<num> (x-clientid: WTRK - this is
@@ -120,6 +121,13 @@ export const fedexAdapter: CarrierAdapter = {
   carrierName: "fedex",
 
   async track(trackingNumber: string): Promise<NormalizedTracking | null> {
+    // Residential-worker bridge: FedEx's guest-track API is Akamai-blocked from
+    // the datacenter IP, so when the bridge is enabled serve the worker's cached
+    // result. Bridge off -> original direct-browser path below.
+    if (bridgeEnabled()) {
+      return serveFromCache("fedex", trackingNumber);
+    }
+
     const browser = await getBrowser();
     const context = await browser.newContext({
       userAgent:

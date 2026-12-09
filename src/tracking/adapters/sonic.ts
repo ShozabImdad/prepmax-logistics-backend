@@ -1,4 +1,5 @@
 import type { CarrierAdapter, NormalizedTracking, TrackingEvent, ShipmentStatus } from "./types.js";
+import { bridgeEnabled, serveFromCache } from "./remote-adapter.js";
 
 // Sonic / Trax Logistics (sonic.pk, Pakistan). Runs on Laravel. The tracking
 // page issues a CSRF token (in a <meta name="csrf-token"> tag) bound to a
@@ -145,6 +146,13 @@ export const sonicAdapter: CarrierAdapter = {
   carrierName: "sonic",
 
   async track(trackingNumber: string): Promise<NormalizedTracking | null> {
+    // Residential-worker bridge: Sonic is unreachable from the datacenter IP
+    // (connection times out), so when the bridge is enabled serve the worker's
+    // cached result. Bridge off -> original direct-fetch path below.
+    if (bridgeEnabled()) {
+      return serveFromCache("sonic", trackingNumber);
+    }
+
     const session = await getSession();
 
     const body = new URLSearchParams({

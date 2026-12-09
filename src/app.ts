@@ -12,6 +12,7 @@ import { documentRouter, portalDocumentRouter } from "./modules/documents/routes
 import { notificationRouter } from "./modules/notifications/routes.js";
 import { portalNotificationRouter, portalStreamRouter } from "./modules/notifications/portal-routes.js";
 import { publicTrackingRouter } from "./modules/tracking/routes.js";
+import { trackingWorkerRouter } from "./modules/tracking/worker-routes.js";
 // account-requests module removed — customers are created manually by staff only.
 import { permissionsRouter } from "./modules/permissions/routes.js";
 import { staffRouter } from "./modules/staff/routes.js";
@@ -37,6 +38,11 @@ export function createApp() {
 
   // Public endpoints (no auth).
   app.use("/api/track", publicTrackingRouter);
+
+  // Residential tracking-worker bridge (shared-secret auth via x-worker-key,
+  // not a user session — mounted before loadAuth). Rejects all requests when
+  // WORKER_API_KEY is unset.
+  app.use("/api/tracking-worker", trackingWorkerRouter);
 
   // Populate req.auth / req.db from the session cookie on every request.
   app.use(loadAuth);

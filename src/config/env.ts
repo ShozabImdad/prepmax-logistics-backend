@@ -82,6 +82,22 @@ export const config = {
     secure: optional("SMTP_SECURE", "false") === "true",
   },
   mailFrom: optional("MAIL_FROM", "Prep Max Logistics <no-reply@example.com>"),
+
+  // Residential tracking-worker bridge. The worker fetches the carriers that
+  // Akamai/ISPs block from the datacenter IP (UPS/DHL/FedEx/Sonic) on a
+  // residential machine and pushes normalized results back to the backend,
+  // which caches them so the blocked adapters serve cached data instead of
+  // hitting the (blocked) carrier. Auth is a single shared secret; when unset
+  // the worker endpoints refuse every request (feature effectively off).
+  worker: {
+    // Shared secret the worker sends in the x-worker-key header. Empty = the
+    // /api/tracking-worker/* routes reject everything (403), so leaving it
+    // blank disables the bridge safely.
+    apiKey: optional("WORKER_API_KEY", ""),
+    // How old a cached remote result may be before the server adapter treats
+    // the carrier as "temporarily unavailable" instead of serving stale data.
+    maxCacheAgeMinutes: Number(optional("WORKER_MAX_CACHE_AGE_MINUTES", "1440")), // 24h
+  },
   // Base URL of the customer portal, used to build tracking links in emails.
   portalBaseUrl: optional("PORTAL_BASE_URL", "http://localhost:3000"),
   // Base URL of the staff/admin frontend, used to build password-reset links
