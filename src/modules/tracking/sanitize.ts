@@ -167,16 +167,22 @@ const PHRASE = {
 
 /**
  * Classify a raw carrier event description into a generic customer-facing phrase.
- * Returns null only for empty input. Never echoes any part of the raw text, so
- * no carrier-identifying detail can pass through.
+ * Never echoes any part of the raw text, so no carrier-identifying detail can
+ * pass through.
+ *
+ * Carriers write the real status as a short label, often HYPHENATED and usually
+ * at the very start before a " - " explanation, e.g. M&P:
+ *   "Out-for-Delivery - The shipment has been scheduled for delivery..."
+ *   "In-transit - The shipment has been dispatched and is on its way..."
+ * So we (a) normalize - and _ to spaces so "Out-for-Delivery" reads as
+ * "out for delivery", and (b) classify primarily on the STATUS PREFIX (the part
+ * before the first " - "), which is the carrier's own status word. The trailing
+ * explanation ("...has been dispatched...") must NOT drag the status elsewhere,
+ * so the prefix is matched first and the full text is only a fallback.
  */
-function classifyEvent(value: string): string {
-  const t = value.toLowerCase();
-
-  // Terminal / high-signal states first.
-  // "out for delivery" / "sent out for delivery" / "with delivery" must beat
-  // the plain "deliver"/"delivered" check below.
-  if (/out for delivery|sent out for delivery|with delivery|on vehicle for delivery/.test(t)) {
+function matchPhrase(t: string): string | null {
+  // Terminal / high-signal first. Out-for-delivery must beat plain "delivered".
+  if (/out for delivery|sent out for delivery|with delivery|on vehicle for delivery|scheduled for delivery/.test(t)) {
     return PHRASE.out_for_delivery;
   }
   if (/delivered|deliver item|delivery done|consignee|addressee|received by/.test(t)) {
@@ -185,41 +191,58 @@ function classifyEvent(value: string): string {
   if (/returned|undelivered|failed|unsuccessful|refused|exception|held|on hold|retention|delay|cancel|attempt|redirect|not received/.test(t)) {
     return PHRASE.exception;
   }
-
-  // Movement in/out of facilities. Checked BEFORE "booked", because postal
-  // text like "Dispatch from booking office ..." is a departure, not a booking
-  // — the facility word "booking office" must not be mistaken for the event.
-  if (/out[- ]?ward|departed|departure|dispatch|forwarded|linehaul departure|sorted to|bagged for|handed ?over to airline|send item/.test(t)) {
-    return PHRASE.departed;
+  // In transit — checked BEFORE the facility-movement rules, because a carrier's
+  // literal "In transit" status (even when its explanation says "dispatched")
+  // means in transit, not "departed facility".
+  if (/in transit|on route|on the way|on its way|enroute|en route/.test(t)) {
+    return PHRASE.in_transit;
   }
-  if (/in[- ]?ward|arrived|arrival|received at|reached|at facility|at hub|linehaul arrival|receive item/.test(t)) {
-    return PHRASE.arrived;
+  // Early lifecycle.
+  if (/\bbooked\b|\bbooking\b|consignment created|order created|shipment created|order has been placed/.test(t)) {
+    return PHRASE.booked;
   }
-
+  if (/picked up|picked|pickup|pick up|collected|collection|rider/.test(t)) {
+    return PHRASE.picked_up;
+  }
   // Customs / international handling.
   if (/customs|office of exchange|duty|clearance/.test(t)) {
     return PHRASE.customs;
   }
-
-  // Early lifecycle.
-  if (/\bbooked\b|\bbooking\b|consignment created|order created|shipment created/.test(t)) {
-    return PHRASE.booked;
+  // Movement in/out of facilities. "booking office" is a facility name, not a
+  // booking event, so these come after the booked check only via the prefix
+  // pass; in the full-text pass booked already matched. Departure before arrival.
+  if (/outward|departed|departure|dispatch|forwarded|linehaul departure|sorted to|bagged for|handed ?over to airline|send item/.test(t)) {
+    return PHRASE.departed;
   }
-  if (/information received|info received|details.*(expecting|received|not yet)|manifest|awaiting|data received/.test(t)) {
-    return PHRASE.info_received;
+  if (/inward|arrived|arrival|received at|reached|at ops|at facility|at hub|linehaul arrival|receive item/.test(t)) {
+    return PHRASE.arrived;
   }
-  if (/picked up|pickup|pick up|collected|collection/.test(t)) {
-    return PHRASE.picked_up;
-  }
-
-  // Generic transit.
-  if (/in transit|transit|on route|on the way|processed|processing|hub|facility/.test(t)) {
+  // Generic transit / processing.
+  if (/transit|processed|processing|hub|facility/.test(t)) {
     return PHRASE.in_transit;
   }
+  return null;
+}
 
-  // Unknown wording: fall back to a neutral phrase rather than echoing raw text,
-  // so a new/unseen carrier string can never leak carrier-identifying detail.
-  // (Logged so the classifier can be extended from production data.)
+function classifyEvent(value: string): string {
+  // Normalize hyphens/underscores to spaces so hyphenated status labels like
+  // "Out-for-Delivery" / "In-transit" match the space-separated patterns.
+  const norm = value.toLowerCase().replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+
+  // 1) Classify on the status PREFIX (before the first " - "), the carrier's own
+  //    status word — most reliable, free of the explanatory tail.
+  const dash = norm.indexOf(" - ");
+  if (dash > 0) {
+    const prefixHit = matchPhrase(norm.slice(0, dash));
+    if (prefixHit) return prefixHit;
+  }
+
+  // 2) Fall back to the whole normalized text.
+  const fullHit = matchPhrase(norm);
+  if (fullHit) return fullHit;
+
+  // 3) Unknown wording -> neutral phrase (never echo raw text), logged so the
+  //    table can be extended from production.
   console.warn(`sanitize: unclassified event description "${value}" -> generic`);
   return PHRASE.update;
 }
