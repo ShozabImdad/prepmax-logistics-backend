@@ -25,7 +25,9 @@ import type { CarrierAdapter, NormalizedTracking, TrackingEvent, ShipmentStatus 
 const RESULT_URL = "https://ep.gov.pk/emtts/EPTrack_Live.aspx";
 
 function mapStatus(statusText: string): ShipmentStatus {
-  const t = statusText.toLowerCase();
+  // Normalize hyphens/underscores to spaces so hyphenated status labels match
+  // the space-separated checks below.
+  const t = statusText.toLowerCase().replace(/[-_]+/g, " ");
   // Order matters: "Deliver item ... in destination country" is the delivered
   // signal. "office of exchange"/"customs"/"airline"/"flight" are all transit.
   if (t.includes("deliver item") || (t.includes("delivered") && !t.includes("out for delivery"))) {

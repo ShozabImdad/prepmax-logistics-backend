@@ -72,7 +72,9 @@ interface TcsResponse {
 
 function mapStatus(statusText: string, code?: string): ShipmentStatus {
   const c = (code || "").toUpperCase();
-  const t = (statusText || "").toLowerCase();
+  // Normalize hyphens/underscores to spaces so hyphenated status labels (e.g.
+  // "Out-for-Delivery", "In-transit") match the space-separated checks below.
+  const t = (statusText || "").toLowerCase().replace(/[-_]+/g, " ");
   // deliveryinfo code "OK" + "Delivered" is the strongest delivered signal.
   if (c === "OK" || (t.includes("deliver") && !t.includes("out for delivery"))) {
     return "delivered";

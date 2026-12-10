@@ -42,7 +42,9 @@ const MONTHS: Record<string, string> = {
 };
 
 function mapStatus(statusText: string): ShipmentStatus {
-  const t = statusText.toLowerCase();
+  // Normalize hyphens/underscores to spaces — M&P sends "Out-for-Delivery",
+  // "In-transit". (The explicit hyphen checks below still work either way.)
+  const t = statusText.toLowerCase().replace(/[-_]+/g, " ");
   // "Out-for-Delivery" must be checked before plain "delivered".
   if (t.includes("out-for-delivery") || t.includes("out for delivery")) return "out_for_delivery";
   if (t.includes("delivered") || t.includes("received by")) return "delivered";

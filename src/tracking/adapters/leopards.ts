@@ -47,7 +47,9 @@ const MONTHS: Record<string, string> = {
 };
 
 function mapStatus(statusText: string): ShipmentStatus {
-  const t = statusText.toLowerCase();
+  // Normalize hyphens/underscores to spaces so hyphenated status labels (e.g.
+  // "Out-for-Delivery", "In-transit") match the space-separated checks below.
+  const t = statusText.toLowerCase().replace(/[-_]+/g, " ");
   if (t.includes("out for delivery")) return "out_for_delivery";
   if (t.includes("delivered")) return "delivered";
   if (
