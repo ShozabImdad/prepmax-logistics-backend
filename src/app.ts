@@ -30,7 +30,13 @@ import { courierRouter, portalCourierRouter } from "./modules/couriers/routes.js
 export function createApp() {
   const app = express();
 
-  app.use(express.json());
+  // Global JSON parser, but SKIP the worker-bridge path — that router installs
+  // its own larger-limit parser (worker pushes can exceed the default 100kb).
+  const globalJson = express.json();
+  app.use((req, res, next) => {
+    if (req.path.startsWith("/api/tracking-worker")) return next();
+    return globalJson(req, res, next);
+  });
   app.use(cookieParser());
 
   // Health check (no auth).

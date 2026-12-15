@@ -20,7 +20,7 @@
 //
 // Mounted at /api/tracking-worker.
 
-import { Router, type Request, type Response, type NextFunction } from "express";
+import express, { Router, type Request, type Response, type NextFunction } from "express";
 import { timingSafeEqual } from "node:crypto";
 import { asyncHandler } from "../../lib/http.js";
 import { pool } from "../../db/pool.js";
@@ -29,6 +29,13 @@ import { REMOTE_CARRIERS, writeRemoteResult, type RemoteOutcome } from "../../tr
 import { TERMINAL_STATUSES } from "../../tracking/sync.js";
 
 export const trackingWorkerRouter: Router = Router();
+
+// The worker pushes a batch of normalized results; several legs with many events
+// each can exceed Express's default 100kb body limit, so give this router a
+// larger JSON parser. The worker already strips the bulky raw carrier response,
+// but 5mb leaves generous headroom. This overrides the app-level parser for
+// these routes only.
+trackingWorkerRouter.use(express.json({ limit: "5mb" }));
 
 // Constant-time shared-secret check. Rejects when the key is unset (bridge off)
 // or the header doesn't match.
