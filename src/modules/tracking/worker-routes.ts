@@ -67,14 +67,21 @@ trackingWorkerRouter.get(
       await client.query("BEGIN");
       await client.query("SELECT set_config('app.is_super_admin','on',true)");
       await client.query("SELECT set_config('app.all_branches','on',true)");
-      // Active legs on orders that aren't in a terminal status, for bridged
-      // carriers only. current_status can be null (never synced) — include those.
+      // ALL bridged-carrier legs on orders that aren't in a terminal status —
+      // NOT just the active one. A multi-leg order (e.g. APX first-mile -> UPS
+      // last-mile) keeps the last-mile leg is_active=false until the handoff, but
+      // the carrier often already has data for it, and the server poller itself
+      // polls every leg (sync.ts getAllLegs), so the worker must fetch every
+      // bridged leg too. Otherwise an inactive UPS/DHL/FedEx/Sonic leg shows "no
+      // tracking updates yet" forever. A leg whose own last event is delivered is
+      // still re-fetched cheaply (events de-dupe server-side); the order-level
+      // terminal filter keeps fully-delivered orders out. current_status can be
+      // null (never synced) — include those.
       const { rows } = await client.query<{ carrier: string; tracking_number: string }>(
         `SELECT DISTINCT sl.carrier, sl.carrier_tracking_number AS tracking_number
            FROM shipment_legs sl
            JOIN orders o ON o.id = sl.order_id
-          WHERE sl.is_active = true
-            AND sl.carrier = ANY($1)
+          WHERE sl.carrier = ANY($1)
             AND (o.current_status IS NULL OR NOT (o.current_status = ANY($2)))
           ORDER BY sl.carrier, tracking_number`,
         [carriers, terminal],
