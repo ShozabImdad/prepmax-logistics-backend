@@ -106,7 +106,9 @@ function mapStatus(statusText: string, delivered: string): ShipmentStatus {
   ) {
     return "in_transit";
   }
-  if (t.includes("booked")) return "info_received";
+  if (t.includes("booked") || t.includes("information received") || t.includes("shipment information")) {
+    return "info_received";
+  }
   // A failed/attempted delivery is an exception the customer may need to act on
   // (e.g. reschedule). "no response at consignee address", "attempt" both cover
   // APX's "Delivery attempted but no response at Consignee address" phrasing.

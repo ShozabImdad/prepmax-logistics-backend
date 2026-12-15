@@ -41,7 +41,11 @@ interface SkynetData {
 
 function mapStatus(statusText: string): ShipmentStatus {
   const t = statusText.toLowerCase();
-  if (t.includes("delivered") && !t.includes("out for delivery")) return "delivered";
+  // "Proof of Delivery" / POD is SkyNet's delivered-confirmed signal (the final
+  // milestone on delivered shipments), alongside the literal "delivered".
+  if ((t.includes("delivered") || t.includes("proof of delivery") || t.includes("pod")) && !t.includes("out for delivery")) {
+    return "delivered";
+  }
   if (t.includes("out for delivery")) return "out_for_delivery";
   if (
     t.includes("transit") ||
