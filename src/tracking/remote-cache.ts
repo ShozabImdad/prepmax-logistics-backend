@@ -59,15 +59,31 @@ export async function writeRemoteResult(item: RemotePushItem): Promise<void> {
     await client.query("BEGIN");
     await client.query("SELECT set_config('app.is_super_admin','on',true)");
     await client.query("SELECT set_config('app.all_branches','on',true)");
+    // A transient "error" (a throttle/timeout on one run) must NOT wipe a
+    // previously-good "found" payload — otherwise a shipment that tracked fine
+    // last run would flip to "unavailable" on a blip. So when the incoming
+    // outcome is "error" and we already hold a "found" with a payload, keep the
+    // old outcome/payload/fetched_at and only record the error text. A "found"
+    // or "not_found" always overwrites (they are authoritative new truth).
     await client.query(
       `INSERT INTO remote_tracking_cache (carrier, tracking_number, outcome, payload, error, fetched_at)
        VALUES ($1,$2,$3,$4::jsonb,$5,$6)
        ON CONFLICT (carrier, tracking_number)
-       DO UPDATE SET outcome = EXCLUDED.outcome,
-                     payload = EXCLUDED.payload,
-                     error   = EXCLUDED.error,
-                     fetched_at = EXCLUDED.fetched_at,
-                     updated_at = now()`,
+       DO UPDATE SET
+         outcome = CASE
+           WHEN EXCLUDED.outcome = 'error' AND remote_tracking_cache.outcome = 'found'
+             THEN remote_tracking_cache.outcome
+           ELSE EXCLUDED.outcome END,
+         payload = CASE
+           WHEN EXCLUDED.outcome = 'error' AND remote_tracking_cache.outcome = 'found'
+             THEN remote_tracking_cache.payload
+           ELSE EXCLUDED.payload END,
+         fetched_at = CASE
+           WHEN EXCLUDED.outcome = 'error' AND remote_tracking_cache.outcome = 'found'
+             THEN remote_tracking_cache.fetched_at
+           ELSE EXCLUDED.fetched_at END,
+         error = EXCLUDED.error,
+         updated_at = now()`,
       [carrier, trackingNumber, item.outcome, payload ? JSON.stringify(payload) : null, error, fetchedAt],
     );
     await client.query("COMMIT");
