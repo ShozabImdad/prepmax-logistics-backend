@@ -411,6 +411,22 @@ export async function editLeg(
     );
     // Old events are for the previous number → clear them; next sync refills.
     await sql.query("DELETE FROM tracking_events WHERE shipment_leg_id = $1", [leg.id]);
+    // Re-open the order for tracking. Without this, changing the number on an
+    // order that was already 'delivered' (or any cached status) leaves the order
+    // stuck on the OLD status forever — the poller and the worker /jobs endpoint
+    // skip terminal orders, so the NEW number would never be fetched. Clearing
+    // the cached status (and forcing it due by nulling last_synced_at) makes the
+    // next poll pick it up and refill from the new number. order_status stays
+    // 'active' if it was already activated, so it's eligible for polling again.
+    await sql.query(
+      `UPDATE orders
+          SET current_status = NULL,
+              current_status_text = NULL,
+              last_synced_at = NULL,
+              order_status = CASE WHEN order_status = 'delivered' THEN 'active' ELSE order_status END
+        WHERE id = $1`,
+      [order.id],
+    );
     return { orderId: order.id, branchId: order.branch_id, cleared: true };
   });
 }
